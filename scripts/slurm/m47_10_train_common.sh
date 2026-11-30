@@ -2,7 +2,19 @@
 # Common M47.10 training body. Run through an arm-specific .slurm wrapper.
 # Retains strict preflight verification and existing checkpoint/resume behavior.
 set -euo pipefail
-VARIANT=${1:?Usage: m47_10_train_common.sh a1|a2|a3}
+VARIANT=${1:?Usage: m47_10_train_common.sh a1|a2|a3 [target_epochs]}
+TARGET=${2:-100}
+MIN_COMPLETED=0
+case "$TARGET" in
+    100) ;;
+    150) MIN_COMPLETED=100;;
+    200) MIN_COMPLETED=150;;
+    *) echo "Unsupported cumulative training target: $TARGET" >&2; exit 2;;
+esac
+if [ "$TARGET" != 100 ] && { [ "$VARIANT" != a3 ] || [ "${M47_10_REVIEWED_RESUME:-0}" != 1 ]; }; then
+    echo "Extended training requires reviewed A3 continuation" >&2
+    exit 2
+fi
 case "$VARIANT" in
     a1|a2|a3) ;;
     *) echo "Expected training arm a1, a2 or a3" >&2; exit 2 ;;
@@ -31,6 +43,12 @@ mkdir -p "$ROOT/$VARIANT"
 exec 9>"$ROOT/$VARIANT/train.lock"
 flock -n 9 || { echo "A training job already owns $VARIANT" >&2; exit 2; }
 ARGS=()
+if [ "$MIN_COMPLETED" -gt 0 ]; then
+    test -s "$OUT/$(printf 'epoch_%04d.pt' "$MIN_COMPLETED")" || {
+        echo "Missing required immutable starting milestone ($MIN_COMPLETED epochs)" >&2; exit 2;
+    }
+    ARGS+=(--min-completed-epochs "$MIN_COMPLETED")
+fi
 if [ -e "$OUT" ]; then
     test -s "$OUT/last.pt" || {
         echo "An existing $OUT lacks a completed last.pt; inspect it before retrying" >&2
@@ -58,7 +76,7 @@ singularity exec "${BIND[@]}" "$IMAGE" "$PYTHON" -u -m scripts.m47_10_preflight 
     --reference-audit "$REF_AUDIT" --qualified-manifest "$QUALIFIED" \
     --source-inventory "$INVENTORY" --selection-policy "$POLICY" \
     --output-root "$ROOT"
-printf '[M47.10] arm=%s epoch_target=100 checkpoint_every=10 source=iid mach_re=on\n' "$VARIANT"
+printf '[M47.10] arm=%s epoch_target=%s checkpoint_every=10 source=iid mach_re=on\n' "$VARIANT" "$TARGET"
 printf '[M47.10] job=%s revision=%s run=%s resume=%s\n' "$SLURM_JOB_ID" "$(git rev-parse HEAD)" "$OUT" "${ARGS[*]:-no}"
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
 singularity exec --nv "${BIND[@]}" "$IMAGE" "$PYTHON" -m pytest -q \
@@ -71,8 +89,8 @@ singularity exec --nv "${BIND[@]}" "$IMAGE" "$PYTHON" -u -m scripts.train_m43_b_
     --selection-policy "$POLICY" --reference-audit "$REF_AUDIT" \
     --conditioning-mode mach_re --campaign-variant "$VARIANT" \
     --checkpoint-every 10 --run-dir "$OUT" --seed 42 \
-    --temporal-embargo 2 --accumulation 6 --max-epochs 100 \
+    --temporal-embargo 2 --accumulation 6 --max-epochs "$TARGET" \
     "${ARGS[@]}"
-test -s "$OUT/epoch_0100.pt"
+test -s "$OUT/$(printf 'epoch_%04d.pt' "$TARGET")"
 test -s "$OUT/summary.json"
 echo "[M47.10] completed arm=$VARIANT"

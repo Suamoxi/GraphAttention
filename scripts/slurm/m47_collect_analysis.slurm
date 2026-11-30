@@ -20,6 +20,28 @@ case "$MODE" in
     *) echo "Unknown collection mode: $MODE" >&2; exit 2;;
 esac
 cd "$REPO"
+# sacct is supplied by the Slurm host, not necessarily by Singularity.
+# The explicit training-job flag and positional job ID are numeric.
+ACCOUNT_IDS=()
+if [ "$MODE" = m47_10 ]; then
+    if [[ "${1:-}" =~ ^[0-9]+$ ]]; then ACCOUNT_IDS+=("$1"); fi
+    reading_training=0
+    for arg in "$@"; do
+        case "$arg" in
+            --training-jobs) reading_training=1;;
+            --*) reading_training=0;;
+            *) if [ "$reading_training" = 1 ] && [[ "$arg" =~ ^[0-9]+$ ]]; then ACCOUNT_IDS+=("$arg"); fi;;
+        esac
+    done
+fi
+if [ "${#ACCOUNT_IDS[@]}" -gt 0 ]; then
+    ids=$(IFS=,; echo "${ACCOUNT_IDS[*]}")
+    if accounting=$(sacct -j "$ids" --format=JobID,JobName,State,ExitCode,Elapsed,Timelimit,NodeList,MaxRSS --parsable2 2>&1); then
+        export SINGULARITYENV_M47_HOST_SACCT="$accounting"
+    else
+        echo "Host sacct unavailable: $accounting" >&2
+    fi
+fi
 BIND=(-B /home:/home -B /scratch:/scratch)
 for mount in /archivenfs /archive2; do
     if [ -d "$mount" ]; then BIND+=(-B "$mount:$mount"); fi

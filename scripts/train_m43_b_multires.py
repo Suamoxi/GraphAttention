@@ -807,6 +807,13 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             model=model, optimizer=optimizer, generator=generator,
         )
         start_epoch = int(checkpoint["epoch"]) + 1
+        if campaign_variant is not None:
+            min_completed = int(getattr(args, "min_completed_epochs", 0))
+            if not min_completed <= start_epoch <= args.max_epochs:
+                raise RuntimeError(
+                    f"M47.10 resume has {start_epoch} completed epochs; "
+                    f"required interval is [{min_completed}, {args.max_epochs}]"
+                )
         best_loss = float(checkpoint["best_validation_velocity_mse"])
         history = list(checkpoint["history"])
         if not (destination / "best.pt").exists():
@@ -1055,6 +1062,8 @@ def main() -> None:
     parser.add_argument("--campaign-variant", choices=("a1", "a2", "a3"), default=None)
     parser.add_argument("--checkpoint-every", type=int, default=0)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--min-completed-epochs", type=int, default=0,
+                        help="Require a minimum existing completed epoch count for M47.10 staged resume")
     parser.add_argument("--allow-m47-10-reviewed-resume", action="store_true",
                         help="Explicit narrow migration of the three reviewed M47.10 runs")
     parser.add_argument(
@@ -1068,6 +1077,10 @@ def main() -> None:
     )
     parser.add_argument("--smoke-steps", type=int, default=None)
     args = parser.parse_args()
+    if args.min_completed_epochs < 0 or args.min_completed_epochs > args.max_epochs:
+        parser.error("minimum completed epoch count must be between zero and max epochs")
+    if args.min_completed_epochs and (not args.resume or args.campaign_variant != "a3"):
+        parser.error("minimum completed epoch count requires A3 resume")
     if args.mode == "smoke" and args.smoke_steps not in (None, 1):
         raise ValueError("smoke runs exactly one optimizer step")
     run(args)

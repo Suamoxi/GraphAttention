@@ -16,9 +16,21 @@ DEFAULT_ROOT = RUNS/"m47_10_relative_periodic"
 
 
 def collect(root: Path, job_id: str | None, *, epoch: int | None = None,
-            scope: str | None = None, logs: Path = RUNS) -> Path:
+            scope: str | None = None, logs: Path = RUNS,
+            training_jobs: tuple[str, ...] = ()) -> Path:
     requested = {}
     comparison_error = None
+    for train_id in training_jobs:
+        if not train_id.isascii() or not train_id.isdigit():
+            raise ValueError("use numeric Slurm training job IDs")
+        for ext in ("out", "err"):
+            # Each supplied job ID belongs to one named preflight/training stage.
+            found = sorted(logs.glob(f"m47_10_*_{train_id}.{ext}"))
+            if found:
+                for path in found:
+                    requested[f"slurm/{path.name}"] = path
+            else:
+                requested[f"slurm/missing_job_{train_id}.{ext}"] = logs/f"m47_10_missing_{train_id}.{ext}"
     if job_id is not None:
         if not job_id.isascii() or not job_id.isdigit():
             raise ValueError("use a numeric evaluation array job ID")
@@ -61,17 +73,22 @@ def collect(root: Path, job_id: str | None, *, epoch: int | None = None,
     out = root/"analysis_bundles"
     out.mkdir(parents=True,exist_ok=True)
     now = datetime.now(timezone.utc)
-    tag = f"eval_job_{job_id}" if job_id else "training"
+    tag = f"eval_job_{job_id}" if job_id else (f"training_job_{training_jobs[-1]}" if training_jobs else "training")
     name = f"m47_10_{tag}_{now:%Y%m%dT%H%M%S%fZ}"
     archive = out/f"{name}.zip"
     included,missing = [],[]
     repo = Path(__file__).resolve().parents[1]
     manifest = {"protocol":"m47_10_analysis_bundle_v1","job_id":job_id,"epoch":epoch,
                 "scope":scope,"collected_at_utc":now.isoformat(),
+                "training_job_ids":list(training_jobs),
                 "collector_git":command("git","-C",str(repo),"rev-parse","HEAD"),
                 "collector_git_status":command("git","-C",str(repo),"status","--short"),
-                "slurm_accounting":command("sacct","-j",job_id,
-                    "--format=JobID,JobName,State,ExitCode,Elapsed,Timelimit,NodeList,MaxRSS","--parsable2") if job_id else None,
+                "slurm_accounting":(
+                    {"source":"slurm_host","stdout":os.environ["M47_HOST_SACCT"]}
+                    if "M47_HOST_SACCT" in os.environ else
+                    command("sacct","-j",",".join(([job_id] if job_id else [])+list(training_jobs)),
+                            "--format=JobID,JobName,State,ExitCode,Elapsed,Timelimit,NodeList,MaxRSS",
+                            "--parsable2") if job_id or training_jobs else None),
                 "included":included,"missing":missing,"comparison_error":comparison_error,
                 "excluded":"Raw fields, .pt checkpoints, training tensor dumps, compilation caches. Optional missing training summaries/audits are normal for interrupted runs."}
     with NamedTemporaryFile(dir=out,suffix=".zip.tmp",delete=False) as handle:
@@ -103,8 +120,9 @@ def main():
     p.add_argument("--root",type=Path,default=Path(os.environ.get("M47_10_ROOT",str(DEFAULT_ROOT))))
     p.add_argument("--epoch",type=int,choices=(60,100))
     p.add_argument("--scope",choices=("anchor","all"))
+    p.add_argument("--training-jobs",nargs="+",default=(),help="Include Slurm logs/accounting for continuation stages")
     args = p.parse_args()
-    collect(args.root,args.job_id,epoch=args.epoch,scope=args.scope)
+    collect(args.root,args.job_id,epoch=args.epoch,scope=args.scope,training_jobs=tuple(args.training_jobs))
 
 
 if __name__ == "__main__":

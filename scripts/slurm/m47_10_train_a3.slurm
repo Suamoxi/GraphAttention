@@ -10,4 +10,4 @@
 # Requires full-size A3 Triton feasibility, not CUDA numerical-parity diagnostics.
 set -euo pipefail
 REPO=${M47_10_REPO:-/scratch/coop/theret/GraphAttention}
-exec bash "$REPO/scripts/slurm/m47_10_train_common.sh" a3
+exec bash "$REPO/scripts/slurm/m47_10_train_common.sh" a3 "$@"
