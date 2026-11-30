@@ -61,6 +61,8 @@ APPROVED_PATHS = frozenset({
     "scripts/slurm/m47_11_runtime_benchmark.slurm",
     "tests/unit/test_m47_11_runtime.py",
     "docs/M47_11_RUNTIME_BENCHMARK.md",
+    "scripts/collect_m47_11_analysis.py",
+    "AGENTS.md",  # analysis collection workflow documentation only
 })
 
 

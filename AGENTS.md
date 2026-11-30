@@ -378,6 +378,26 @@ Do not change files beneath jobs actively using the same checkout; finish
 or stop those jobs before pulling changes there. Leave already-running
 legacy checkouts alone.
 
+## Analysis artifact collection
+
+For every experiment, benchmark, evaluation, or analysis requiring results
+to be returned for interpretation, provide a campaign-specific runnable
+collection script alongside the launcher and the analysis documentation.
+The user should be able to run one command after the job and upload one
+compressed archive, without manually locating or selecting files.
+
+- Write all collection outputs and temporary files on scratch, never in the
+  home directory.
+- Include the exact manifests, summaries, metrics, tables, relevant plots,
+  logs and job/provenance information needed for the planned analysis.
+  Preserve meaningful relative paths.
+- Include a manifest of collected and missing artifacts, and allow collection
+  of failed or incomplete jobs for diagnosis.
+- Exclude model checkpoints, large fields, tensor dumps and raw simulation data
+  by default unless they are necessary for the requested analysis.
+- Print the final archive path and document the collection command. Never
+  delete or modify source artifacts during collection.
+
 ## Testing requirements
 
 Keep distinct categories of tests:

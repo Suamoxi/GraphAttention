@@ -43,7 +43,13 @@ baseline failure stops the comparison. Six-case cache scope is bounded;
 not a policy for arbitrary changing unstructured meshes.
 
 Outputs: /scratch/coop/theret/GraphAttention_runs/m47_11_runtime/job_JOBID/
-Return summary.json, each mode's report.json and any failed mode's .log.
+Collect all available analysis inputs, including failed-mode logs and
+Slurm accounting, into one compressed upload after the job:
+
+    python3 scripts/collect_m47_11_analysis.py JOBID
+
+The ZIP is created in the campaign's analysis_bundles directory on scratch.
+It includes a manifest listing missing files (including for failed jobs).
 Keep audit_step_*.pt on scratch unless parity investigation is needed.
 
 Breakdown: HDF5/variant reduction, host collation, device transfer,
