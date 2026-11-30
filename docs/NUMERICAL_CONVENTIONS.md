@@ -642,3 +642,28 @@ to GPU during the step. Tiled 80^3 wall and CUDA times therefore include
 geometry host-to-device transfer, unlike cached 48^3 and full-field references.
 This is an engineering capacity/throughput gate, NOT physical CFD training or
 equivalence of independent per-patch stochastic FM trajectories.
+
+
+## M49 — Real-valued solenoidal PDF diagnostic
+
+`scripts/m49_solenoidal_diagnostic.py` is a CPU-only postprocessing diagnostic
+on completed M49 validation populations, not a change to generation or training.
+Map the conservative state to physical velocity on the unique Cartesian grid
+and remove each field's spatial mean. Use an orthonormal periodic FFT.
+For even grid dimensions exclude every Fourier plane containing a Nyquist
+component before projecting, so the signed wavevector is odd under conjugation
+on the retained set and the inverse fields are real. Report excluded energy
+separately. For retained nonzero modes use P_d = kk^T / |k|^2 and P_s = I - P_d.
+Check K_retained = K_s + K_d (relative tolerance 1e-10, absolute 1e-12
+m^2/s^2); reject non-real inverse fields. This diagnostic's filtered energies
+must not be identified with the existing all-mode M49 Helmholtz energies.
+
+Compare full and filtered raw fluctuations, projected transverse fluctuations,
+and transverse generated fluctuations multiplied by a single factor
+alpha = sqrt(mean K_s,reference / mean K_s,generated). This factor is calibrated
+on the validation population: it is an oracle amplitude diagnostic, not a
+deployable correction or a held-out test. PDFs use shared reference fluctuation
+means and standard deviations and record out-of-range counts. Spectra use the
+existing M47.6 16-bin Helmholtz diagnostic on filtered fields. The periodic FFT
+of nonperiodic generations remains sensitive to their seams. Reference tests:
+`tests/unit/test_m49_solenoidal_diagnostic.py`.
