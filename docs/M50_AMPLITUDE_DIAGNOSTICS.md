@@ -204,3 +204,46 @@ diversity, physical admissibility and directional/periodic diagnostics.
 Do not declare improvement based on TKE alone or use the reserved test
 population for tuning kappa. These are inference experiments, not
 stochastic-interpolant retraining or a guarantee of covariance correction.
+
+
+## Phase II qualification: native integrals and prescribed-path velocity
+
+Run the existing native SI integral audit on baseline E1000, periodic E500
+and E1000, and Full DiT E100 (add later immutable milestones as available).
+It rereads all 800 train and 180 validation snapshots in FP64, integrates
+mass, momentum and energy with verified periodic unique-node quadrature,
+and compares archived generations. A reference mean being nearly constant
+does not by itself establish the governing-equation invariant; check forcing,
+thermal control and numerical precision before prescribing mass, momentum
+or energy. No incompressibility projection for compressible HIT.
+
+M50-V is independent of the trajectory audit and uses the frozen scaler,
+model checkpoint and exact chronological split. For each of the 14 M50
+observation times and both train/validation populations, evaluate the NN on
+X_t=(1-t)X_0+tX_1 using sample-keyed Gaussian sources independent of targets.
+Compute predicted, pair-target and paired signed covariance-rate errors
+on the same X_t using the existing M50 Fourier and momentum projections.
+Record per-snapshot signed errors and residual MSE for chronological block
+analysis; the MSE includes irreducible conditional target variance.
+No integration or held-out test data. Report physical momentum power in
+nondimensional units, not velocity TKE. Compare populations, not matched
+fields, across different native mesh topologies.
+
+```bash
+sbatch scripts/slurm/m50_prescribed_velocity.slurm
+# indices 0 baseline E1000, 1 periodic E500, 2 periodic E1000, 3 Full DiT E100
+# later:
+M50_V_EPOCH=250 sbatch --array=3 scripts/slurm/m50_prescribed_velocity.slurm
+```
+
+All default arms use 800 train and 180 validation snapshots, 14 network
+evaluations per batch, batch 8, seed 5678. Compare signed rates to the
+training path before interpreting a validation discrepancy as a learning
+error. Report per-arm uncertainty with chronological blocks, not IID
+snapshot standard errors. A difference of rates on the original generated
+and prescribed state populations is not a same-state prediction error.
+Only after these diagnostics decide whether to test time weighting,
+trigonometric interpolation or explicit mean/fluctuation separation.
+Use `bash scripts/collect_m49_m50_analysis.sh` to collect JSON/CSV/configs,
+accounting, continuation reports, and logs without transferring weights
+or generated fields.
