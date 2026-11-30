@@ -30,11 +30,15 @@ optimizer step. No test fields or original checkpoint writes.
 | cached | yes | yes | on |
 | baseline_no_checkpoint | no | no | off |
 | cached_no_checkpoint | yes | yes | off |
+| baseline_repeat | no | no | on |
 
 FP32, original Triton backend, sequential single-graph microbatches,
 equal-sample AdamW step per six graphs. One cold window, three timed
 steady-state windows and one extra-sync detailed window. Fresh process
-per mode on the same allocated GPU. Candidate failures/OOM are retained;
+per mode on the same allocated GPU, using four allocated CPUs to match
+M47.10. Repeat the baseline after all candidates to diagnose page-cache
+warming and timing drift; prefer this control for speedup comparisons.
+Candidate failures/OOM are retained;
 baseline failure stops the comparison. Six-case cache scope is bounded;
 not a policy for arbitrary changing unstructured meshes.
 
@@ -47,7 +51,8 @@ standardization, FM problem creation, forward/loss (nested CSR lookup
 and construction timing in detailed window), backward, scalar extraction,
 optimizer, residual. Extra synchronization only in detailed window.
 No TensorBoard/epoch validation or epoch-end checkpoint costs; HDF5
-page cache is uncontrolled. Use actual CUDA-reported device capacity,
+page cache is uncontrolled, so compare both initial and repeated baselines.
+Use actual CUDA-reported device capacity,
 not GH200 product name or host RAM.
 
 Full gradients (atol=5e-4, rtol=5e-3), post-AdamW parameters

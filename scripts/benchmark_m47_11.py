@@ -28,7 +28,7 @@ from scripts.train_m43_b_multires import (
     atomic_json, build_recipe, file_sha256, load_training_checkpoint, revision,
 )
 
-MODES = ("baseline", "device", "cached", "baseline_no_checkpoint", "cached_no_checkpoint")
+MODES = ("baseline", "device", "cached", "baseline_no_checkpoint", "cached_no_checkpoint", "baseline_repeat")
 WARMUP = 1
 MEASURED = 3
 DETAIL = WARMUP + MEASURED
@@ -384,8 +384,20 @@ def compare_reports(root):
         topology_hits = sum(s["csr_cache_hits"] for s in measured_rows)
         cache_ok = ((not row["device_cache"] or device_hits == len(measured_rows))
                     and (not row["csr_cache"] or topology_hits == 2*len(measured_rows)))
+        detailed_rows = row["steps"][DETAIL]["samples"]
+        timing_names = ("read_and_variant_seconds", "host_collation_seconds",
+                        "device_transfer_seconds", "standardization_seconds",
+                        "flow_matching_problem_seconds", "prepare_seconds",
+                        "csr_lookup_build_seconds_nested_in_forward",
+                        "forward_and_loss_seconds", "loss_scalar_seconds", "backward_seconds")
+        breakdown = {}
+        for side in sorted({s["stored_side"] for s in detailed_rows}):
+            group = [s for s in detailed_rows if s["stored_side"] == side]
+            breakdown[str(side)] = {name: sum(s[name] for s in group)/len(group)
+                                    for name in timing_names}
         outputs[mode] = {
-            "status": "complete", "parity_passed": parity, "memory_headroom_passed": memory_ok,
+            "status": "complete",
+            "detailed_mean_seconds_per_sample_by_stored_side": breakdown, "parity_passed": parity, "memory_headroom_passed": memory_ok,
             "expected_cache_hits_passed": cache_ok, "median_step_seconds": measured,
             "speedup_over_baseline": base["median_measured_step_seconds"]/measured,
             "peak_allocated_gib": mem["peak_allocated_gib"], "peak_reserved_gib": mem["peak_reserved_gib"],
@@ -396,12 +408,27 @@ def compare_reports(root):
         }
     qualified = [k for k,v in outputs.items() if v.get("parity_passed")
                  and v.get("memory_headroom_passed") and v.get("expected_cache_hits_passed")]
+    repeat_ok = "baseline_repeat" in qualified
+    warm_baseline = outputs["baseline_repeat"]["median_step_seconds"] if repeat_ok else None
+    if warm_baseline is not None:
+        for v in outputs.values():
+            if v.get("status") == "complete":
+                v["speedup_over_repeat_baseline"] = warm_baseline/v["median_step_seconds"]
+    # Prefer the repeated control for timing if it qualifies, rather than
+    # ranking the baseline twice or treating page-cache warming as a gain.
+    ranking = [k for k in qualified if k != ("baseline" if repeat_ok else "baseline_repeat")]
+    winner = min(ranking, key=lambda k: outputs[k]["median_step_seconds"]) if ranking else None
+    if winner == "baseline_repeat":
+        winner = "baseline"
     summary = {"protocol": "m47_11_a3_runtime_ablation_v1",
                "status": "complete" if qualified else "review_required",
                "checkpoint_epoch": base["checkpoint_epoch"], "revision": base["revision"],
                "modes": outputs,
-               "fastest_qualified_probe": min(qualified, key=lambda k: outputs[k]["median_step_seconds"]) if qualified else None,
-               "warning": "Short same-allocation probe, no production changes; detailed timings add synchronization. HDF5 page cache and TensorBoard/epoch validation are not controlled. Numerical agreement is not long-run equivalence."}
+               "fastest_qualified_probe": winner,
+               "repeat_baseline_qualified": repeat_ok,
+               "repeat_baseline_over_initial_wall_ratio": (
+                   warm_baseline/base["median_measured_step_seconds"] if repeat_ok else None),
+               "warning": "Short same-allocation probe, no production changes; detailed timings add synchronization. HDF5 page cache is not controlled; the repeated baseline diagnoses timing drift. TensorBoard/epoch validation excluded. Numerical agreement is not long-run equivalence."}
     atomic_json(root/"summary.json", summary)
     print(json.dumps({k: {n:v for n,v in r.items() if n not in ("audit", "detailed_window")}
                       for k,r in outputs.items()}, indent=2), flush=True)
