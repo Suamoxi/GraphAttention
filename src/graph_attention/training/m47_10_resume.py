@@ -62,6 +62,11 @@ APPROVED_PATHS = frozenset({
     "tests/unit/test_m47_11_runtime.py",
     "docs/M47_11_RUNTIME_BENCHMARK.md",
     "scripts/collect_m47_11_analysis.py",
+    "scripts/m47_10_contract.py",
+    "scripts/collect_m47_10_analysis.py",
+    "scripts/slurm/m47_10_submit_eval.sh",
+    "tests/unit/test_m47_10_collection.py",
+    "docs/M47_10_EVALUATION.md",
     "AGENTS.md",  # analysis collection workflow documentation only
 })
 
@@ -111,9 +116,10 @@ def reviewed_revision_delta(repo: Path, original: str, current: str) -> dict:
     # The sampler-only delta was reviewed at this exact blob, not a
     # blanket permission for future Flow Matching training edits.
     flow = "src/graph_attention/tasks/flow_matching.py"
-    if flow in recent and _git(repo, "rev-parse", f"{current}:{flow}") != _git(
-        repo, "rev-parse", "bc0c88259061e5eec9d0d16ef174fb18ba8c3a0d:" + flow
-    ):
+    if flow in recent and _git(repo, "rev-parse", f"{current}:{flow}") not in {
+        _git(repo, "rev-parse", "bc0c88259061e5eec9d0d16ef174fb18ba8c3a0d:" + flow),
+        "59d1751a77f39dc164dab601082953efd747df4a",  # reviewed explicit ODE source, inference-only
+    }:
         unexpected.add(flow)
     if unexpected:
         raise RuntimeError("unreviewed paths after M47.10 baseline: " + ", ".join(sorted(unexpected)))

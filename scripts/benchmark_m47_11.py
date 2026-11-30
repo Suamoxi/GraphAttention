@@ -12,20 +12,16 @@ import time
 import traceback
 
 import torch
-from omegaconf import OmegaConf
 
-from graph_attention.data.m47_variants import M47VariantDataset
 from graph_attention.data.multicase_split import balanced_case_interleave
 from graph_attention.tasks import FlowMatchingTask
 from graph_attention.training.data_pipeline import GraphTaskCollator, task_batch_to_device
-from graph_attention.training.m47_10_resume import require_same_manifest, verified_content
 from graph_attention.training.model_factory import instantiate_controlled_model
-from scripts.m47_10_preflight import dataset_and_split, identity
+from scripts.m47_10_contract import contract
 from scripts.m47_reference_conditioning import CONDITION_NAMES
-from scripts.train_generative import _load_standardizers, _validate_generative_standardizers
 from scripts.train_m43_b_multires import (
-    FIELDS, _forward, _indices_by_case, _manifest_signature, _references_signature,
-    atomic_json, build_recipe, file_sha256, load_training_checkpoint, revision,
+    FIELDS, _forward, _indices_by_case, atomic_json, file_sha256,
+    load_training_checkpoint, revision,
 )
 
 MODES = ("baseline", "device", "cached", "baseline_no_checkpoint", "cached_no_checkpoint", "baseline_repeat")
@@ -102,51 +98,6 @@ def audit_tensors(model):
     return {"gradients": {n: p.grad.detach().cpu().clone() for n, p in model.named_parameters()
                          if p.grad is not None},
             "parameters": {n: p.detach().cpu().clone() for n, p in model.named_parameters()}}
-
-
-def contract(args):
-    train = args.train_dir
-    origin = json.loads((train/"run_signature.json").read_text())
-    content = verified_content(origin)
-    provenance = content["m47_physical_conditions"]
-    campaign = provenance["m47_10_campaign"]
-    if (content["mode"] != "train" or content["seed"] != 42
-            or content["accumulation"] != 6 or content["temporal_embargo"] != 2
-            or campaign["variant"] != "a3" or not campaign["periodic_wrap_graph"]
-            or campaign["absolute_coordinate_embedding"]
-            or campaign["gaussian_source"] != "iid_unit_gaussian_on_model_nodes"
-            or provenance["condition_mode"] != "mach_re"):
-        raise ValueError("require original M47.10 A3 scientific contract")
-    args.qualified_manifest = train/"qualified_manifest.json"
-    args.source_inventory = train/"full_source_inventory.json"
-    args.selection_policy = train/"stationarity_policy.json"
-    args.reference_audit = train/"physical_reference_audit.json"
-    current = identity(args)
-    for expected_name, actual_name in (
-        ("qualified_manifest_sha256", "qualified_manifest_sha256"),
-        ("source_inventory_sha256", "source_inventory_sha256"),
-        ("stationarity_policy_sha256", "selection_policy_sha256"),
-        ("m47_reference_audit_sha256", "reference_audit_sha256"),
-    ):
-        if provenance[expected_name] != current[actual_name]:
-            raise RuntimeError("frozen input changed: " + expected_name)
-    if {k.replace("/", "_"): v for k, v in provenance["reference_hashes"].items()} != current["case_reference_sha256"]:
-        raise RuntimeError("physical reference hashes differ from training")
-    data, split = dataset_and_split(args)
-    candidate = _manifest_signature(data, split, _references_signature(data), mode="train",
-                                    seed=42, embargo=2, accumulation=6, signature_extras=provenance)
-    require_same_manifest(origin, candidate)
-    recipe = build_recipe()
-    recipe.use_absolute_coordinate_embedding = False
-    recipe.sparse_attention_backend = "torch_sparse_triton"
-    if OmegaConf.to_container(recipe, resolve=True) != campaign["effective_model_config"]:
-        raise RuntimeError("current recipe differs from frozen checkpoint recipe")
-    scalers = _load_standardizers(train/"standardizers.pt")
-    _validate_generative_standardizers(scalers)
-    if (tuple(scalers.train_sample_ids) != tuple(split.train_ids)
-            or not scalers.physical_nondimensionalization or scalers.weighting != "sample_balanced"):
-        raise RuntimeError("wrong frozen train-only standardizers")
-    return origin, M47VariantDataset(data, variant="a3"), split, recipe, scalers
 
 
 def worker(args):

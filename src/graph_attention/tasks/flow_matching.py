@@ -175,6 +175,7 @@ class FlowMatchingTask(NodeRegressionTask):
         initial_source_index: torch.Tensor | None = None,
         step_observer: Callable[[int, torch.Tensor], None] | None = None,
         sampling_kappa: float | None = None,
+        initial_source: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Integrate the Flow Matching ODE or its Gaussian-source stochastic counterpart.
 
@@ -189,6 +190,9 @@ class FlowMatchingTask(NodeRegressionTask):
         initial_source_index optionally copies the original sample-keyed draws
         between equivalent nodes at t=0 only. This diagnostic does not constrain
         the learned velocity. The observer reads accepted states, including t=0.
+        An explicit initial_source is an optional unmasked ODE-only source
+        in native node order, for externally paired Gaussian realizations.
+        The default sample-keyed Gaussian path remains unchanged.
         """
 
         _validate_state_batch(batch)
@@ -225,7 +229,18 @@ class FlowMatchingTask(NodeRegressionTask):
             ):
                 raise ValueError("state_mask must have shape [N,1] or [N,C]")
 
-        state = _deterministic_sampling_source(batch, seed, keys)
+        if initial_source is None:
+            state = _deterministic_sampling_source(batch, seed, keys)
+        else:
+            if method_name != "flow_ode" or state_mask is not None or initial_source_index is not None:
+                raise ValueError("explicit initial_source requires unmasked flow_ode without tied nodes")
+            if (not isinstance(initial_source, torch.Tensor)
+                    or initial_source.shape != batch.inputs.shape
+                    or initial_source.dtype != batch.inputs.dtype
+                    or initial_source.device != batch.inputs.device
+                    or not torch.isfinite(initial_source).all()):
+                raise ValueError("initial_source must be a finite tensor matching the batch state")
+            state = initial_source.detach().clone()
         if initial_source_index is not None:
             index = initial_source_index
             if (index.dtype != torch.long or index.device != state.device

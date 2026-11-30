@@ -18,7 +18,10 @@ def _ratio(numerator: float, denominator: float) -> float | None:
     return float(numerator / denominator) if denominator > 0.0 else None
 
 
-def face_jump_statistics(full: np.ndarray, *, velocity_vector: bool = False) -> dict:
+def face_jump_statistics(
+    full: np.ndarray, *, velocity_vector: bool = False,
+    has_duplicate_endpoints: bool = True,
+) -> dict:
     """Compare matched duplicate faces and one-cell differences on all axes.
 
     RMS is taken over face/grid points and components. A periodic field must
@@ -26,24 +29,25 @@ def face_jump_statistics(full: np.ndarray, *, velocity_vector: bool = False) -> 
     wrap (n-1)->0 normally has a nonzero one-cell velocity increment.
     """
     f = np.asarray(full, dtype=np.float64)
-    if f.ndim != 4 or any(n < 5 for n in f.shape[:3]) or f.shape[3] < 1:
-        raise ValueError("full field must have shape [nx+1,ny+1,nz+1,C] with nx>=4")
+    min_side = 5 if has_duplicate_endpoints else 4
+    if f.ndim != 4 or any(n < min_side for n in f.shape[:3]) or f.shape[3] < 1:
+        raise ValueError("expected Cartesian field with at least four unique nodes per axis")
     if not np.isfinite(f).all():
         raise ValueError("nonfinite full field")
     if velocity_vector and f.shape[-1] != 3:
         raise ValueError("velocity vector must have three components")
-    unique = f[:-1, :-1, :-1, :]
+    unique = f[:-1, :-1, :-1, :] if has_duplicate_endpoints else f
     output = {}
     for axis, label in enumerate(AXES):
         n = unique.shape[axis]
         low = tuple(0 if a == axis else slice(0, unique.shape[a]) for a in range(3))
         high = tuple(n if a == axis else slice(0, unique.shape[a]) for a in range(3))
-        equal_coordinate_delta = f[high] - f[low]
+        equal_coordinate_delta = f[high] - f[low] if has_duplicate_endpoints else None
         wrap_delta = np.take(unique, 0, axis=axis) - np.take(unique, n - 1, axis=axis)
         interior_delta = np.diff(unique, axis=axis)
         near_low_delta = np.take(unique, 1, axis=axis) - np.take(unique, 0, axis=axis)
         near_high_delta = np.take(unique, n - 1, axis=axis) - np.take(unique, n - 2, axis=axis)
-        endpoint_rms = _rms(equal_coordinate_delta)
+        endpoint_rms = _rms(equal_coordinate_delta) if equal_coordinate_delta is not None else None
         wrap_rms = _rms(wrap_delta)
         interior_rms = _rms(interior_delta)
         near_face_rms = float(np.sqrt(
@@ -54,20 +58,20 @@ def face_jump_statistics(full: np.ndarray, *, velocity_vector: bool = False) -> 
             "periodic_one_cell_wrap_rms": wrap_rms,
             "ordinary_one_cell_interior_rms": interior_rms,
             "face_adjacent_one_cell_rms": near_face_rms,
-            "duplicate_over_interior": _ratio(endpoint_rms, interior_rms),
-            "duplicate_over_face_adjacent": _ratio(endpoint_rms, near_face_rms),
+            "duplicate_over_interior": _ratio(endpoint_rms, interior_rms) if endpoint_rms is not None else None,
+            "duplicate_over_face_adjacent": _ratio(endpoint_rms, near_face_rms) if endpoint_rms is not None else None,
             "wrap_over_interior": _ratio(wrap_rms, interior_rms),
             "wrap_over_face_adjacent": _ratio(wrap_rms, near_face_rms),
         }
         if velocity_vector:
-            norm_end = _rms(equal_coordinate_delta[..., axis])
+            norm_end = _rms(equal_coordinate_delta[..., axis]) if equal_coordinate_delta is not None else None
             norm_wrap = _rms(wrap_delta[..., axis])
             norm_int = _rms(interior_delta[..., axis])
             row["normal_component"] = {
                 "stored_duplicate_endpoint_rms": norm_end,
                 "periodic_one_cell_wrap_rms": norm_wrap,
                 "ordinary_one_cell_interior_rms": norm_int,
-                "duplicate_over_interior": _ratio(norm_end, norm_int),
+                "duplicate_over_interior": _ratio(norm_end, norm_int) if norm_end is not None else None,
                 "wrap_over_interior": _ratio(norm_wrap, norm_int),
             }
         output[label] = row
