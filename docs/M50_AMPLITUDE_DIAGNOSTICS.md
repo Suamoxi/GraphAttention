@@ -1,0 +1,155 @@
+# M50 — Diagnose 3D generative amplitude reconstruction
+
+This campaign tests whether the M37/M49 amplitude deficit follows from
+the statistical target or the learned probability path. It does not change
+the training loss, topology, prior, or integration scheme. Historical
+M37/M38 comparisons use different held-out populations; do not infer a
+Triton regression from those comparisons.
+
+## M50.1/2: frozen population and snapshot audit
+
+`scripts/m50_population_audit.py` rereads the M49 baseline training and
+validation IDs via the frozen dataset, task and canonical physical
+preprocessing. Verify all run manifests and the exact saved validation
+reference values after mapping native node orders to unique Cartesian
+C order. Use the same 32^3 nodes per snapshot for every arm. Training IDs
+(800) and validation IDs (180) are used by default. The 181 test IDs are
+reserved for a separately requested final audit (`--include-test`); do not
+use test measurements for model selection.
+
+For each of rho, rhou, rhov, rhow, rhoE, u, v, w, retain the per-snapshot
+mean, population standard deviation, standardized skewness, Pearson
+kurtosis, 1/5/50/95/99% quantiles, and three 200-bin empirical histograms
+on [-10,10]:
+- raw: (q - mu_validation) / sigma_validation;
+- centered: (q - mu_snapshot) / sigma_validation;
+- standardized: (q - mu_snapshot) / sigma_snapshot.
+
+Variables are physically nondimensional. The shared validation moments
+are evaluation coordinates only, not a refit of the model's training
+standardizer. Preserve tail counts; density is counts / (all nodes *
+bin width), never renormalized over the visible range. Zero-variance
+snapshots retain raw and centered counts but have no standardized PDF
+or standardized higher moments. Population mean/within/between variance
+uses equal snapshots and ddof=0; report the exact identity
+Var(q) = mean_s Var_x(q|s) + Var_s mean_x(q|s).
+The 5/50/95% pointwise density envelopes are not themselves normalized
+probability distributions. Never pair generated and reference IDs.
+Report temporal autocorrelations of reference moments and energies only
+when snapshot IDs are strictly increasing and uniformly spaced. Lags are
+simulation-output intervals, not seconds; no ACF of generated order.
+
+For references reuse the M49 physical population implementation; for
+generations reuse their completed physical_metrics.json per-sample records
+and aggregate spectra. Compute solenoidal and dilatational full-grid TKE
+from each sample's own TKE and FFT fraction, then aggregate, not from a
+product of population means. Full-grid energies differ from integrated
+spherical-cutoff spectra. Nonfinite or nonpositive-density fields abort
+PDF processing; no clipping or silent sample removal. Other admissibility
+flags and unavailable physical diagnostics retain their existing M49
+semantics. The first campaign covers completed standard Heun-50 evaluations
+(including depth and Full DiT when available), not alternative-noise arms.
+
+Launch on a clean normal main checkout, with no active jobs using files
+that will be changed by a pull:
+
+```bash
+cd /scratch/coop/theret/GraphAttention
+git pull --ff-only origin main
+sbatch scripts/slurm/m50_population_audit.slurm
+```
+
+The launcher runs numerical unit tests before the audit. Outputs:
+`/scratch/coop/theret/GraphAttention_runs/m50/statistical_audit/job_JOBID/`
+with index.json and compressed JSON per population (all individual
+histograms and physics). The reference/ generated phases can run
+independently using M50_PHASE=reference or M50_PHASE=generated. After Full
+DiT completes, use M50_PHASE=generated and
+M50_RUN_NAME=m49_full_dit_fp32_h128_l10_h4_b8_a2_seed42_blocked50 to process
+only that run. M50_INCLUDE_TEST=1 explicitly enables the reference test
+audit; defer until model decisions are frozen.
+
+## M50.3: Full DiT at available checkpoints
+
+Use existing m49_full_eval.slurm for epochs 25 and 100. For epoch 120,
+M49_FREEZE_LAST=1 permits the evaluator to preserve a private byte copy of
+last.pt under epoch_0120.pt if no numbered checkpoint already exists.
+It uses the training advisory lock, validates the requested exact
+zero-based epoch, update count, model and topology, and publishes without
+overwriting. A mismatched last.pt or active training lock is an error.
+No mutable checkpoint is sampled and no new training is launched.
+
+```bash
+for EPOCH in 25 100; do
+    M49_EVAL_EPOCH=$EPOCH sbatch scripts/slurm/m49_full_eval.slurm
+done
+M49_EVAL_EPOCH=120 M49_FREEZE_LAST=1 sbatch scripts/slurm/m49_full_eval.slurm
+```
+
+Results remain in the normal M49 validation generation directories.
+
+## M50.4: accepted-state probability path
+
+`scripts/m50_covariance_trajectory.py` uses the existing FlowMatchingTask
+step_observer and _model_velocity; no alternative Heun solver. Default
+six arms are baseline and periodic at 250/500/1000. Require the matching
+completed ordinary evaluation and reuse its microbatch, frozen model,
+scalers, 180 validation IDs and sample-keyed Gaussian seed 5678. Compare
+accepted Heun states at steps 0,1,5,10,15,20,25,30,35,40,45,48,49,50 with
+the empirical independent-source straight interpolant (1-t)x0+t*x1.
+The same initial draw is reused for both paths; x1 is the unpaired
+validation target. This retains the finite-population cross term instead
+of asserting it is exactly zero. The reference is the validation path,
+not the training path; if M50.1 establishes distribution shift, interpret
+differences accordingly. No test access.
+
+Measure per-channel mean of spatial zero mode, its population second
+moment and variance, within-snapshot variance, and Fourier squared power
+in four k/k_Nyquist_min bands [0,.25), [.25,.5), [.5,1], and >1.
+Exclude k=0 from these bands. FFT orthonormal, power sum divided by
+unique-node count. Also examine nondimensional momentum fluctuations
+by multiplying standardized momentum channels by their frozen training
+scales before applying Fourier longitudinal/transverse projection.
+Exclude every even-grid Nyquist plane for the momentum projection and
+report excluded power; standardized scalar band powers include those
+planes. Momentum squared power is not physical velocity TKE; no division
+by intermediate density, no claim of intermediate CFD admissibility.
+
+At each observed accepted state make one extra model forward using the
+task's own model velocity (14 extra forwards per batch beyond Heun's 100).
+For any fixed linear projection P, Q=||Px||^2/N and
+dQ/dt=2 Re <Px,Pv>/N. Use bilinear Fourier products for both learned and
+reference derivatives; check longitudinal/transverse closure. Report
+mean/std across equal-weight realizations and rates, including the
+derivative of population zero-mode variance. A finite sample reference
+path is an empirical estimate of the probability path, not a target
+trajectory that an individual generated realization must follow.
+
+The generic diagnostic generator retains a separate tagged terminal
+artifact on scratch; compare it to the ordinary generation and report
+maximum absolute/RMS differences and allclose at rtol=atol=1e-4.
+Do not treat a parity failure as a scientifically qualified repeat.
+This extra evaluation does not change the sampler, but runtime/kernel
+repeatability is not assumed. No existing artifact is overwritten.
+
+```bash
+sbatch scripts/slurm/m50_covariance_trajectory.slurm
+```
+
+Array indices 0/1/2: baseline 250/500/1000; 3/4/5: periodic
+250/500/1000. Results:
+`/scratch/coop/theret/GraphAttention_runs/m50/trajectory/job_ARRAY_INDEX/trajectory.json`.
+Raw terminal diagnostic artifacts are under each original run's
+generations/m50_covariance_* directory. Full DiT can be selected explicitly
+with M50_TRAJECTORY_RUN and M50_TRAJECTORY_EPOCH after its ordinary
+evaluation; set --array=0 --time=12:00:00 for that separate job.
+
+## Qualification and decisions
+
+Unit tests: test_m50_population_audit.py, test_m50_covariance_trajectory.py,
+test_m49_evaluation_checkpoint.py. The new launchers run their tests in
+the established Singularity environment before analysis. All jobs <=12 h.
+Target execution, memory, repeatability and measured scientific results
+are not yet validated. No self-attention, larger-batch, time-weighting,
+or covariance-loss training is launched by this campaign; those
+ablations depend on the diagnostic evidence.
