@@ -668,13 +668,26 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             f"output directory already exists: {destination}; "
             "choose a new run directory or use --resume for train"
         )
+    reviewed_resume_audit = None
+    reviewed_resume = getattr(args, "allow_m47_10_reviewed_resume", False)
+    if reviewed_resume and (not args.resume or campaign_variant is None
+                            or args.allow_logging_only_resume or args.lr != 1.0e-4):
+        raise ValueError("reviewed resume requires M47.10 --resume, original lr and no legacy migration")
     if args.resume:
         stored = json.loads((destination / "run_signature.json").read_text())
-        signature, logging_resume_audit = reconcile_resume_signature(
-            stored, signature,
-            allow_logging_only_revision=args.allow_logging_only_resume,
-            repo_root=Path(__file__).resolve().parents[1],
-        )
+        if reviewed_resume:
+            from graph_attention.training.m47_10_resume import reconcile_reviewed_resume
+            signature, reviewed_resume_audit = reconcile_reviewed_resume(
+                stored, signature, variant=campaign_variant,
+                repo=Path(__file__).resolve().parents[1],
+            )
+            logging_resume_audit = None
+        else:
+            signature, logging_resume_audit = reconcile_resume_signature(
+                stored, signature,
+                allow_logging_only_revision=args.allow_logging_only_resume,
+                repo_root=Path(__file__).resolve().parents[1],
+            )
         if logging_resume_audit is not None:
             atomic_json(destination / "logging_only_resume_audit.json",
                         logging_resume_audit)
@@ -786,6 +799,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     best_loss = float("inf")
     start_epoch = 0
     history: list[dict[str, Any]] = []
+    m47_resume_history = []
+    execution_revision = revision() if campaign_variant is not None else None
     if args.resume:
         checkpoint = load_training_checkpoint(
             destination / "last.pt", signature_sha256=signature["sha256"],
@@ -806,6 +821,19 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                             f"missing completed checkpoint milestone {milestone}"
                         )
                     _atomic_torch_save(checkpoint, milestone)
+        if campaign_variant is not None:
+            m47_resume_history = list(checkpoint.get("m47_10_resume_history", []))
+            previous_execution = checkpoint.get("m47_10_execution_revision", signature["content"]["revision"])
+            if previous_execution != execution_revision and reviewed_resume_audit is None:
+                raise RuntimeError("M47.10 execution revision changed without reviewed resume")
+            if reviewed_resume_audit is not None:
+                m47_resume_history.append({
+                    **reviewed_resume_audit,
+                    "previous_checkpoint_execution_revision": previous_execution,
+                    "completed_epochs": start_epoch,
+                })
+                atomic_json(destination / "m47_10_resume_audit.json",
+                            {"resume_history": m47_resume_history})
         print(f"[M43-B] Resuming from epoch {start_epoch}", flush=True)
 
     by_case = _indices_by_case(split.train_ids, dataset)
@@ -878,6 +906,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "train_only_scaler_file": "standardizers.pt",
                 "activation_checkpointing": True,
             }
+            if campaign_variant is not None:
+                checkpoint["m47_10_execution_revision"] = execution_revision
+                checkpoint["m47_10_resume_history"] = m47_resume_history
             _atomic_torch_save(checkpoint, destination / "last.pt")
             if checkpoint_every and (epoch + 1) % checkpoint_every == 0:
                 milestone = destination / f"epoch_{epoch + 1:04d}.pt"
@@ -1024,6 +1055,8 @@ def main() -> None:
     parser.add_argument("--campaign-variant", choices=("a1", "a2", "a3"), default=None)
     parser.add_argument("--checkpoint-every", type=int, default=0)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--allow-m47-10-reviewed-resume", action="store_true",
+                        help="Explicit narrow migration of the three reviewed M47.10 runs")
     parser.add_argument(
         "--allow-logging-only-resume", action="store_true",
         help=("Explicitly permit the reviewed TensorBoard-only code revision "

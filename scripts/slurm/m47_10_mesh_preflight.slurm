@@ -38,7 +38,8 @@ singularity exec "${BIND[@]}" "$IMAGE" "$PYTHON" -m pytest -q \
     tests/unit/test_m49_periodic_endpoints.py::test_periodic_endpoint_roundtrip_and_induced_open_graph \
     tests/unit/test_m49_periodic_endpoints.py::test_quotient_preserves_all_native_cells_and_periodic_shells \
     tests/unit/test_m49_periodic_endpoints.py::test_periodic_reduction_rejects_bad_native_cells_and_non_cubic_box \
-    tests/unit/test_m47_10_preflight.py
+    tests/unit/test_m47_10_preflight.py \
+    tests/unit/test_m47_10_resume.py
 singularity exec "${BIND[@]}" "$IMAGE" "$PYTHON" -u -m scripts.m47_10_preflight \
     --stage mesh --repo "$REPO" --archive-root "$DATA" --reference-dir "$REFS" \
     --reference-audit "$REF_AUDIT" --qualified-manifest "$QUALIFIED" \

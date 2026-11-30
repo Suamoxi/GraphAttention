@@ -37,6 +37,12 @@ if [ -e "$OUT" ]; then
         exit 2
     }
     ARGS+=(--resume)
+    if [ "${M47_10_REVIEWED_RESUME:-0}" = 1 ]; then
+        ARGS+=(--allow-m47-10-reviewed-resume)
+    fi
+elif [ "${M47_10_REVIEWED_RESUME:-0}" = 1 ]; then
+    echo "Reviewed continuation requires existing run: $OUT" >&2
+    exit 2
 fi
 BIND=(-B /home:/home -B /scratch:/scratch)
 for mount in /archivenfs /archive2; do
