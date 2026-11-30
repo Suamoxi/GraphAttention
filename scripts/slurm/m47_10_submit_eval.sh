@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Submit matched fixed-epoch validation; anchor first, all six when requested.
+set -euo pipefail
+REPO=${M47_10_REPO:-/scratch/coop/theret/GraphAttention}
+ROOT=${M47_10_ROOT:-/scratch/coop/theret/GraphAttention_runs/m47_10_relative_periodic}
+EPOCH=${1:-60}
+SCOPE=${2:-anchor}
+case "$EPOCH" in 60|100) ;; *) echo "Epoch must be 60 or 100" >&2; exit 2;; esac
+case "$SCOPE" in anchor) LAST=2;; all) LAST=17;; *) echo "Scope must be anchor or all" >&2; exit 2;; esac
+cd "$REPO"
+test "$(git branch --show-current)" = main
+test -z "$(git status --porcelain)"
+SHA=$(git rev-parse HEAD)
+for arm in a1 a2 a3; do
+    test -s "$ROOT/$arm/train_s42/$(printf 'epoch_%04d.pt' "$EPOCH")" || {
+        echo "Missing immutable $arm epoch $EPOCH checkpoint" >&2; exit 2;
+    }
+done
+mkdir -p "$ROOT/evaluations"
+ID=$(sbatch --parsable --array="0-$LAST%${M47_10_EVAL_CONCURRENT:-3}" \
+    scripts/slurm/m47_10_evaluate.slurm "$EPOCH" "$SCOPE" "$SHA")
+ID=${ID%%;*}
+[[ "$ID" =~ ^[0-9]+$ ]]
+OUT="$ROOT/evaluations/job_$ID"
+mkdir -p "$OUT"
+printf '{"job_id":"%s","epoch":%s,"scope":"%s","submitted_revision":"%s"}\n' \
+    "$ID" "$EPOCH" "$SCOPE" "$SHA" > "$OUT/submission.json"
+printf 'Evaluation array: %s\nOutput: %s\nCollect after completion: python3 -m scripts.collect_m47_10_analysis %s\n' "$ID" "$OUT" "$ID"
