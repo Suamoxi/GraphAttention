@@ -161,3 +161,46 @@ Target execution, memory, repeatability and measured scientific results
 are not yet validated. No self-attention, larger-batch, time-weighting,
 or covariance-loss training is launched by this campaign; those
 ablations depend on the diagnostic evidence.
+
+
+## M50-S: inference-only stochastic interpolant sampling
+
+Retain the trained linear Gaussian velocity, source, model and scaler.
+For forward generative time the exact Gaussian-source score is
+s=(t*v-x)/(1-t). Use epsilon=kappa*(1-t)^2 so the stochastic drift is
+v+kappa*(1-t)*(t*v-x), without any division at t=1. The additive noise
+has coefficient sqrt(2*kappa)*(1-t). Its interval variance is integrated
+exactly and the same increment enters the predictor and corrector;
+Heun uses two network evaluations per step. No additional learned score.
+kappa=0 skips all added arithmetic and RNG draws and follows the exact
+historical ODE path. Only the iid Gaussian, unmasked sampler is supported.
+The initial draws retain the historical sample-keyed stream; Brownian
+draws use a separate hashed purpose and the same per-sample stream across
+kappa at fixed step count. Different discretizations are not Brownian
+bridge coupled; compare population statistics, not pathwise differences.
+
+Run the six 50-step, 180-validation-snapshot arms:
+```bash
+sbatch scripts/slurm/m50_stochastic_eval.slurm
+```
+Array 0/1/2: baseline kappa .1/.5/1; 3/4/5: periodic kappa .1/.5/1.
+All use epoch 1000, seed 5678, batch 8, 100 network evaluations per batch.
+Require matching existing deterministic Heun-50 generation; no test
+access and no modification of existing generation folders. Physical
+metrics and M50 per-snapshot reports are written under
+generations/m50_sde_epoch_1000_heun50_kappa0p5_seed5678 (varying kappa).
+The physical report protocol is separate from historical ODE reports.
+A nonpositive-density sample retains physical diagnostics but prevents
+publication of the population PDF report. No clipping or rescaling.
+The launcher runs CPU numerical tests before generation.
+
+After initial results, repeat promising arms at 100 and if needed 200
+steps, with e.g. M50_SDE_STEPS=100 sbatch --array=1 scripts/slurm/m50_stochastic_eval.slurm.
+An optional end-to-end deterministic parity repeat uses
+M50_SDE_KAPPA=0 sbatch --array=0 scripts/slurm/m50_stochastic_eval.slurm.
+Inspect zero-kappa terminal parity if run. Evaluate TKE decomposition,
+spectral shape, raw/centered/standardized PDFs, per-snapshot amplitude and
+diversity, physical admissibility and directional/periodic diagnostics.
+Do not declare improvement based on TKE alone or use the reserved test
+population for tuning kappa. These are inference experiments, not
+stochastic-interpolant retraining or a guarantee of covariance correction.

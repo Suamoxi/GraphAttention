@@ -81,6 +81,9 @@ def run_generative_generation(
     batch_size = _positive_int(cfg.batch_size, "batch_size")
     num_workers = _nonnegative_int(cfg.num_workers, "num_workers")
     sampling = _sampling_settings(cfg.sampling)
+    if sampling["method"] == "flow_sde" and (str(cfg.get("reference_split", "test")) != "validation"
+            or not cfg.output_name or cfg.overwrite or diagnostic_sampler is not None):
+        raise ValueError("flow_sde campaign requires separate non-overwriting validation output")
     if (diagnostic_sampler is None) != (diagnostic_source_distribution is None):
         raise ValueError("diagnostic sampler and explicit source label must be supplied together")
     if diagnostic_sampler is not None and (reference_split := str(cfg.get("reference_split", "test"))) != "validation":
@@ -250,6 +253,10 @@ def run_generative_generation(
         "device": str(device),
         "dtype": "float32",
     }
+    if sampling["method"] == "flow_sde":
+        summary["sampling_kappa"] = sampling["kappa"]
+        summary["sampling_diffusion_schedule"] = "epsilon=kappa*(1-t)^2"
+        summary["sampling_random_stream"] = "sample_keyed_initial_and_independent_brownian"
     (output_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
     return summary
@@ -286,6 +293,8 @@ def _generate_test_population(
             generated_count += scaled.num_graphs
             sampler_fn = task.sample_standardized if diagnostic_sampler is None else diagnostic_sampler
             diagnostic_kwargs = {} if diagnostic_sampler is None else {"task": task}
+            if sampling["method"] == "flow_sde":
+                diagnostic_kwargs["sampling_kappa"] = sampling["kappa"]
             generated_standardized = sampler_fn(
                 model,
                 scaled,
@@ -363,6 +372,11 @@ def _generate_test_population(
         "num_generated_samples": len(generated_ids),
         "num_reference_samples": len(reference_ids),
     }
+    if sampling["method"] == "flow_sde":
+        for metadata in (artifact, generation):
+            metadata["sampling_kappa"] = sampling["kappa"]
+            metadata["sampling_diffusion_schedule"] = "epsilon=kappa*(1-t)^2"
+        generation["random_stream_semantics"] = "sample_keyed_initial_and_independent_brownian"
     return artifact, generation
 
 
@@ -380,14 +394,21 @@ def _sampling_settings(config: DictConfig) -> dict[str, Any]:
     if method == "discrete_ancestral":
         if sampling_eps != 0.0:
             raise ValueError("sampling.sampling_eps must be 0 for discrete_ancestral")
-    elif method == "flow_ode":
+    elif method in ("flow_ode", "flow_sde"):
         if sampling_eps != 0.0:
-            raise ValueError("sampling.sampling_eps must be 0 for flow_ode")
+            raise ValueError(f"sampling.sampling_eps must be 0 for {method}")
         if final_denoise:
-            raise ValueError("flow_ode does not use final_denoise")
+            raise ValueError(f"{method} does not use final_denoise")
     elif not 0.0 < sampling_eps < 1.0:
         raise ValueError("sampling.sampling_eps must lie strictly between 0 and 1")
 
+    kappa = config.get("kappa", None)
+    if method == "flow_sde":
+        if kappa is None or not torch.isfinite(torch.tensor(float(kappa))) or float(kappa) < 0:
+            raise ValueError("flow_sde requires finite nonnegative sampling.kappa")
+        kappa = float(kappa)
+    elif kappa is not None:
+        raise ValueError("sampling.kappa is only supported by flow_sde")
     seed = _nonnegative_int(config.seed, "sampling.seed")
     return {
         "steps": steps,
@@ -396,6 +417,7 @@ def _sampling_settings(config: DictConfig) -> dict[str, Any]:
         "sampling_eps": sampling_eps,
         "final_denoise": final_denoise,
         "seed": seed,
+        **({"kappa": kappa} if method == "flow_sde" else {}),
     }
 
 
@@ -413,7 +435,7 @@ def _model_evaluations(
             evaluations = 2 * steps
         else:
             raise ValueError("unsupported probability-flow ODE solver")
-    elif method == "flow_ode":
+    elif method in ("flow_ode", "flow_sde"):
         if final_denoise:
             raise ValueError("flow ODE sampling does not use final_denoise")
         if solver == "euler":
@@ -437,7 +459,7 @@ def _model_evaluations(
 
 
 def _initial_state_distribution(method: str) -> str:
-    if method == "flow_ode":
+    if method in ("flow_ode", "flow_sde"):
         return "standard_normal_at_t0"
     return "standard_normal_at_t1"
 

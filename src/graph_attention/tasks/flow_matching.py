@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from operator import index as operator_index
@@ -149,13 +150,13 @@ class FlowMatchingTask(NodeRegressionTask):
         step_count = _positive_int(steps, "steps")
         method_name = str(method)
         solver_name = str(solver)
-        if method_name != "flow_ode":
-            raise ValueError("flow matching generation requires method='flow_ode'")
+        if method_name not in {"flow_ode", "flow_sde"}:
+            raise ValueError("flow matching generation requires flow_ode or flow_sde")
         if solver_name not in {"euler", "heun"}:
             raise ValueError("flow matching solver must be 'euler' or 'heun'")
         if final_denoise:
             raise ValueError("flow matching does not use a separate final_denoise step")
-        return f"flow_ode_{solver_name}_steps{step_count}"
+        return f"{method_name}_{solver_name}_steps{step_count}"
 
     @torch.no_grad()
     def sample_standardized(
@@ -173,8 +174,15 @@ class FlowMatchingTask(NodeRegressionTask):
         state_mask: torch.Tensor | None = None,
         initial_source_index: torch.Tensor | None = None,
         step_observer: Callable[[int, torch.Tensor], None] | None = None,
+        sampling_kappa: float | None = None,
     ) -> torch.Tensor:
-        """Integrate the Flow Matching ODE, optionally in a fixed coordinate subspace.
+        """Integrate the Flow Matching ODE or its Gaussian-source stochastic counterpart.
+
+        For flow_sde, epsilon(t)=kappa*(1-t)^2 and the score is recovered
+        from the velocity. The additive Brownian increment is integrated
+        exactly in variance on each step and reused in the Heun corrector.
+        The initial noise stream remains identical to flow_ode.
+
 
         The Boolean mask acts on the INITIAL Gaussian and every velocity.
         None preserves the exact historical M11 behavior and random draws.
@@ -187,10 +195,20 @@ class FlowMatchingTask(NodeRegressionTask):
         step_count = _positive_int(steps, "steps")
         method_name = str(method)
         solver_name = str(solver)
-        if method_name != "flow_ode":
-            raise ValueError("flow matching generation requires method='flow_ode'")
+        if method_name not in {"flow_ode", "flow_sde"}:
+            raise ValueError("flow matching generation requires flow_ode or flow_sde")
         if solver_name not in {"euler", "heun"}:
             raise ValueError("solver must be 'euler' or 'heun'")
+        if method_name == "flow_sde":
+            if sampling_kappa is None or not math.isfinite(float(sampling_kappa)) or float(sampling_kappa) < 0:
+                raise ValueError("flow_sde requires finite nonnegative sampling_kappa")
+            kappa = float(sampling_kappa)
+            if state_mask is not None or initial_source_index is not None:
+                raise ValueError("flow_sde is qualified only for the unmasked iid Gaussian source")
+        else:
+            if sampling_kappa is not None:
+                raise ValueError("sampling_kappa is only supported by flow_sde")
+            kappa = 0.0
         if float(sampling_eps) != 0.0:
             raise ValueError("flow matching sampling_eps must be exactly 0.0")
         if final_denoise:
@@ -222,6 +240,12 @@ class FlowMatchingTask(NodeRegressionTask):
             state = state.masked_fill(~state_mask, 0.0)
         if step_observer is not None:
             step_observer(0, state)
+        # Separate purpose from the historical initial-state stream; identical
+        # Brownian draws across kappa at fixed step count and generated keys.
+        if kappa > 0.0:
+            counts = _node_counts(batch)
+            generators = [_sample_generator(state.device, seed, "sampling_brownian", key)
+                          for key in keys]
         dt = 1.0 / step_count
         for step in range(step_count):
             t_value = step / step_count
@@ -238,15 +262,29 @@ class FlowMatchingTask(NodeRegressionTask):
                 times,
                 time_embedding_scale=self.time_embedding_scale,
             )
+            noise = None
+            if kappa > 0.0:
+                k1 = _stochastic_drift(state, k1, t_value, kappa)
+                # Var(int_t^(t+dt) sqrt(2*kappa)*(1-s) dW_s).
+                variance = 2.0 * kappa * dt * ((1.0 - t_value - dt/2.0)**2 + dt**2/12.0)
+                noise = math.sqrt(variance) * torch.cat([
+                    torch.randn((n, state.shape[1]), device=state.device,
+                                dtype=state.dtype, generator=rng)
+                    for n, rng in zip(counts, generators, strict=True)
+                ], dim=0)
             if state_mask is not None:
                 k1 = k1.masked_fill(~state_mask, 0.0)
             if solver_name == "euler":
                 state = state + dt * k1
+                if noise is not None:
+                    state = state + noise
                 if step_observer is not None:
                     step_observer(step + 1, state)
                 continue
 
             predictor = state + dt * k1
+            if noise is not None:
+                predictor = predictor + noise
             next_times = torch.full(
                 (batch.num_graphs,),
                 (step + 1) / step_count,
@@ -260,15 +298,24 @@ class FlowMatchingTask(NodeRegressionTask):
                 next_times,
                 time_embedding_scale=self.time_embedding_scale,
             )
+            if kappa > 0.0:
+                k2 = _stochastic_drift(predictor, k2, (step + 1) / step_count, kappa)
             if state_mask is not None:
                 k2 = k2.masked_fill(~state_mask, 0.0)
             state = state + 0.5 * dt * (k1 + k2)
+            if noise is not None:
+                state = state + noise
             if step_observer is not None:
                 step_observer(step + 1, state)
 
         if not torch.isfinite(state).all():
             raise ValueError("flow-matching sampler produced NaN or Inf values")
         return state
+
+
+def _stochastic_drift(state, velocity, t, kappa):
+    # epsilon*score = kappa*(1-t)*(t*v-x), including the exact t=1 limit.
+    return velocity + kappa * (1.0 - t) * (t * velocity - state)
 
 
 def _flow_problem(

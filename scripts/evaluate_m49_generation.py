@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import json
+import math
 import os
 import shutil
 import tempfile
@@ -159,6 +160,8 @@ def main():
     p.add_argument("--epoch", type=int, required=True)
     p.add_argument("--steps", type=int, choices=(50,100,200), default=50)
     p.add_argument("--sampling-study", action="store_true")
+    p.add_argument("--kappa", type=float, default=None,
+                   help="Use Gaussian-source stochastic sampling; omit for historical ODE")
     p.add_argument("--boundary", action="store_true")
     p.add_argument("--freeze-last", action="store_true",
                    help="If the numbered milestone is absent, freeze last.pt only if its epoch/update exactly match")
@@ -166,6 +169,10 @@ def main():
     args = p.parse_args()
     if args.batch_size < 1:
         p.error("batch size must be positive")
+    stochastic = args.kappa is not None
+    if stochastic and (not math.isfinite(args.kappa) or args.kappa < 0 or args.sampling_study):
+        p.error("--kappa requires a finite nonnegative value and no --sampling-study")
+    method = "flow_sde" if stochastic else "flow_ode"
     if not 1 <= args.epoch <= 1000:
         p.error("epoch must be in [1,1000] and have an immutable epoch_NNNN.pt checkpoint")
     run = args.run_dir.resolve()
@@ -184,6 +191,22 @@ def main():
     unique = endpoint_policy in ("drop_max", "periodic_quotient")
     prefix = "m49_sampling" if args.sampling_study else "m49_validation"
     name = f"{prefix}_epoch_{args.epoch:04d}_heun{args.steps}_seed5678"
+    if stochastic:
+        # Keep every stochastic population outside historical ODE audit globs.
+        ktag = str(float(args.kappa)).replace(".", "p")
+        name = f"m50_sde_epoch_{args.epoch:04d}_heun{args.steps}_kappa{ktag}_seed5678"
+        ordinary = run/"generations"/f"m49_validation_epoch_{args.epoch:04d}_heun50_seed5678"
+        control = json.loads((ordinary/"summary.json").read_text())
+        if (control["source_checkpoint"] != ckpt_name or
+                control["source_checkpoint_epoch"] != args.epoch-1 or
+                control["source_run_name"] != run.name or control["model"] != model_class or
+                control["reference_population"] != "validation" or control["sampling_seed"] != 5678 or
+                control["sampling_steps"] != 50 or control["sampling_method"] != "flow_ode" or
+                control["sampling_solver"] != "heun" or
+                int(OmegaConf.load(ordinary/"generation_config.yaml").batch_size) != args.batch_size):
+            raise ValueError("stochastic campaign requires matched completed Heun-50 control")
+        if not (ordinary/"physical_metrics.json").is_file():
+            raise FileNotFoundError("missing completed control physical metrics")
     dest = run/"generations"/name
     generation_seconds = None
     if not dest.exists():
@@ -191,8 +214,9 @@ def main():
         cfg = OmegaConf.create(dict(run_dir=str(run), checkpoint=ckpt_name, device="cuda",
             batch_size=args.batch_size, num_workers=4, overwrite=False, output_name=name,
             reference_split="validation",
-            sampling=dict(steps=args.steps, method="flow_ode", solver="heun",
-                          sampling_eps=0.0, final_denoise=False, seed=5678)))
+            sampling=dict(steps=args.steps, method=method, solver="heun",
+                          sampling_eps=0.0, final_denoise=False, seed=5678,
+                          **({"kappa": args.kappa} if stochastic else {}))))
         run_generative_generation(cfg)
         generation_seconds = perf_counter()-started
     # If metrics fail after generation, reuse completed generation only.
@@ -201,6 +225,9 @@ def main():
         raise ValueError("existing generation batch size differs")
     if generation["source_checkpoint"] != ckpt_name or generation["source_checkpoint_epoch"] != args.epoch-1 or generation["model"] != model_class or generation["reference_population"] != "validation" or generation["sampling_seed"] != 5678 or generation["sampling_steps"] != args.steps or generation["sampling_solver"] != "heun":
         raise ValueError("generation artifact protocol mismatch")
+    if generation["sampling_method"] != method or (
+            stochastic and generation.get("sampling_kappa") != args.kappa):
+        raise ValueError("generation method or diffusion strength mismatch")
     artifact = torch.load(dest/"generated_validation.pt", map_location="cpu", weights_only=True)
     if tuple(artifact["reference_ids"]) != tuple(manifest["validation_ids"]):
         raise ValueError("reference sample IDs differ")
@@ -208,6 +235,26 @@ def main():
         raise ValueError("unexpected Gaussian sampling keys")
     if artifact["sampling_steps"] != args.steps or artifact["sampling_seed"] != 5678 or artifact["sampling_solver"] != "heun":
         raise ValueError("generation tensor protocol mismatch")
+    if (artifact["sampling_method"] != method or artifact["generated_reference_pairing"] or
+            stochastic and artifact.get("sampling_kappa") != args.kappa):
+        raise ValueError("generation tensor method or diffusion strength mismatch")
+    parity = None
+    if stochastic:
+        original = torch.load(ordinary/"generated_validation.pt", map_location="cpu", weights_only=True)
+        if (tuple(original["reference_ids"]) != tuple(artifact["reference_ids"]) or
+                tuple(original["generated_ids"]) != tuple(artifact["generated_ids"]) or
+                tuple(original["channel_names"]) != tuple(artifact["channel_names"]) or
+                tuple(original["node_counts"]) != tuple(artifact["node_counts"]) or
+                not torch.equal(original["target_nondimensional"], artifact["target_nondimensional"])):
+            raise ValueError("stochastic and deterministic reference populations differ")
+        if args.kappa == 0.0 and args.steps == 50:
+            difference = artifact["generated_standardized"] - original["generated_standardized"]
+            parity = dict(max_abs=float(difference.abs().max()), rms=float(difference.square().mean().sqrt()),
+                          allclose_rtol_1e_4_atol_1e_4=bool(torch.allclose(
+                              artifact["generated_standardized"], original["generated_standardized"],
+                              rtol=1e-4, atol=1e-4)))
+            del difference
+        del original
     channels = tuple(artifact["channel_names"])
     if tuple(c.split(".")[0] for c in channels) != CHANNELS:
         raise ValueError("unexpected field semantics")
@@ -244,7 +291,7 @@ def main():
     generated = generated.numpy()
     ref, rn = population(reference, artifact["reference_ids"], grid, channels, u_ref)
     gen, gn = population(generated, artifact["generated_ids"], grid, channels, u_ref)
-    result = dict(protocol="m49_validation_checkpoint_v1", epoch=args.epoch,
+    result = dict(protocol="m50_stochastic_sampler_v1" if stochastic else "m49_validation_checkpoint_v1", epoch=args.epoch,
                   reference_split="validation", comparison_mode="unpaired_population",
                   provenance=collect_runtime_provenance(), sampling_seed=5678,
                   sampling_steps=args.steps, source_checkpoint=ckpt_name,
@@ -261,6 +308,11 @@ def main():
                   reference=ref, generated=gen,
                   one_point_wasserstein=population_wasserstein(rn,gn) if rn and gn else None,
                   relative_spectrum_l1=relative_spectrum_l1(ref["velocity_energy_spectrum"],gen["velocity_energy_spectrum"]))
+    if stochastic:
+        result.update(sampling_method=method, sampling_solver="heun", sampling_kappa=args.kappa,
+                      diffusion_schedule="epsilon=kappa*(1-t)^2",
+                      model_evaluations=2*args.steps, control_generation=str(ordinary),
+                      zero_kappa_terminal_parity=parity)
     if args.boundary or args.sampling_study or unique:
         from scripts.m47_9b_periodic_boundary_audit import _population as boundary_population
         for label, values, ids in (
@@ -275,6 +327,45 @@ def main():
             }
     write(dest/"physical_metrics.json",result)
     print(f"Metrics={dest/'physical_metrics.json'}", flush=True)
+    if stochastic:
+        # Reuse M50's exact unique-grid PDF/variance conventions. Retain
+        # physical metrics even if a nonpositive density precludes PDFs.
+        from scripts.m50_population_audit import (
+            canonical_indices, pdf_population, add_physical_energies, write_report,
+            QUANTILES,
+        )
+        from scripts.m49_one_point_pdfs import EDGES, columns
+        order = canonical_indices(grid)
+        canonical_ref = reference[:, order, :]
+        canonical_gen = generated[:, order, :]
+        normalization = {label: dict(mean=float(np.mean(x, dtype=np.float64)),
+                                     std=float(np.std(x, dtype=np.float64)))
+                         for label, x in columns(canonical_ref)}
+        if not all(np.isfinite(v["std"]) and v["std"] > 0 for v in normalization.values()):
+            raise ValueError("invalid validation normalization")
+        if not np.isfinite(canonical_gen).all() or np.any(canonical_gen[..., 0] <= 0):
+            write(dest/"snapshot_audit_status.json", dict(
+                status="invalid_generated_density_or_nonfinite", physical_metrics_retained=True))
+        else:
+            pdf = pdf_population(canonical_gen, artifact["generated_ids"], normalization)
+            physics = add_physical_energies(gen, artifact["generated_ids"])
+            write_report(dest/"snapshot_statistics.json.gz", json_safe(dict(
+                protocol="m50_snapshot_pdf_v1", population="generated",
+                run=run.name, epoch=args.epoch, steps=args.steps, sampling_method=method,
+                sampling_kappa=args.kappa, endpoint_policy=endpoint_policy,
+                normalization=normalization, bin_edges=EDGES.tolist(),
+                quantile_levels=list(QUANTILES), node_weighting="uniform on unique 32^3 Cartesian nodes",
+                variable_units="physically nondimensional conservative variables and velocities",
+                physical_energy_units="m^2/s^2",
+                pdf_coordinates=dict(raw="(q-mu_validation)/sigma_validation",
+                                     centered="(q-mu_snapshot)/sigma_validation",
+                                     standardized="(q-mu_snapshot)/sigma_snapshot"),
+                kurtosis="Pearson (Gaussian=3)",
+                comparison="unpaired populations; no sample-to-sample reconstruction pairing",
+                source_manifest=str(run/"dataset_split_manifest.json"),
+                provenance=collect_runtime_provenance(), pdf=pdf, physical=physics)))
+            write(dest/"snapshot_audit_status.json", dict(status="complete"))
+            print(f"Snapshot statistics={dest/'snapshot_statistics.json.gz'}", flush=True)
 
 
 if __name__ == "__main__":

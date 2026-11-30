@@ -15,3 +15,4 @@ sampling:
   sampling_eps: 1.0e-3
   final_denoise: true
   seed: 5678
+  kappa: null  # inference-only flow_sde; not used by other samplers
