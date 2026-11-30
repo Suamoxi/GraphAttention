@@ -667,3 +667,28 @@ means and standard deviations and record out-of-range counts. Spectra use the
 existing M47.6 16-bin Helmholtz diagnostic on filtered fields. The periodic FFT
 of nonperiodic generations remains sensitive to their seams. Reference tests:
 `tests/unit/test_m49_solenoidal_diagnostic.py`.
+
+## M50 — Snapshot and accepted-state probability-path statistics
+
+See [M50_AMPLITUDE_DIAGNOSTICS.md](M50_AMPLITUDE_DIAGNOSTICS.md).
+The M50 audit uses uniform weighting on unique 32^3 Cartesian nodes,
+equal-weight snapshots, population moments (ddof=0), and validation-based
+diagnostic PDF coordinates, without altering training scalers.
+Standardized snapshot PDFs are undefined for constant fields; record
+their exclusion from that statistic. Preserve tail counts. Snapshot PDF
+envelopes are pointwise quantiles, not normalized densities.
+
+The trajectory uses orthonormal FFTs with squared powers divided by node
+count, zero mode reported separately, and four bands that partition
+all nonzero modes. Multiply momentum-channel Fourier coefficients by
+the corresponding frozen training scales before the Helmholtz projection.
+Exclude ambiguous even-grid Nyquist planes in momentum projections only.
+Check bilinear solenoidal/dilatational power closure (rtol=1e-10,
+atol=1e-12 in float64); reference tests use analytic fields.
+No intermediate physical-velocity interpretation of standardized noise
+states. Instantaneous derivatives use the actual vector field at
+accepted states, not finite differences or predictor-state velocities.
+The empirical linear reference retains finite-population cross terms.
+Terminal allclose (rtol=atol=1e-4), maximum absolute and RMS differences
+are recorded; this is a diagnostic reproduction criterion, not a change
+to the existing sampling or GPU repeatability policy.
