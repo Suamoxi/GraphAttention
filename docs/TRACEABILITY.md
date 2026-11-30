@@ -1901,3 +1901,23 @@ Status: implementation committed; full-repo/GH200 numerical and capacity qualifi
   missing-provenance migration remains exceptional and unchanged.
 - Unit coverage for clean revision transitions and missing/dirty provenance
   in test_m49_resume_revision_history.py. Target execution pending.
+
+## M50 — 3D amplitude diagnostic campaign
+
+- Protocol and launch commands: [M50_AMPLITUDE_DIAGNOSTICS.md](M50_AMPLITUDE_DIAGNOSTICS.md).
+- M50.1/2: scripts/m50_population_audit.py and m50_population_audit.slurm.
+  Frozen M49 membership, task physical preprocessing, identical unique
+  Cartesian reference fields, empirical per-snapshot PDFs, variance
+  decomposition, temporal reference autocorrelations and M49 physics.
+  Test population remains opt-in after model selection.
+- M50.3: scripts/evaluate_m49_generation.py and m49_full_eval.slurm.
+  Optional locked, exact-epoch freeze of last.pt to an immutable numbered
+  checkpoint; no checkpoint replacement or training change.
+- M50.4: scripts/m50_covariance_trajectory.py and
+  m50_covariance_trajectory.slurm. Existing task sampler and observer,
+  empirical validation straight-path reference, standardized channel
+  Fourier moments and rates, scale-aware nondimensional momentum
+  Helmholtz powers, terminal reproduction check.
+- Numerical and software reference tests: test_m50_population_audit.py,
+  test_m50_covariance_trajectory.py, test_m49_evaluation_checkpoint.py.
+  No target-cluster validation or new training results claimed.
