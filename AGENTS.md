@@ -383,9 +383,16 @@ legacy checkouts alone.
 Never run Python programs, tests, benchmarks, evaluations, analysis or
 artifact collection on a cluster login node. Launch all Python commands
 inside a Slurm allocation (typically sbatch or srun), with the established
-Singularity image and Python environment on Grace. CPU-only jobs should
-request zero GPUs. Login-node commands may inspect paths, update an idle
-checkout and submit jobs. Use scratch for all outputs.
+Singularity image and Python environment on Grace. On Grace, every Slurm allocation/submission must explicitly declare its GPU
+count, including CPU-only jobs: use `#SBATCH --gres=gpu:0` for CPU-only
+launchers and `#SBATCH --gres=gpu:1` for single-GPU launchers (or the explicit
+required count for multi-GPU jobs). For direct `sbatch` or `srun` commands
+without a launcher declaring GRES, pass the corresponding `--gres=gpu:N`
+option. Never omit this directive or rely on partition defaults: Grace rejects
+submissions without it. Check the GPU declaration before delivering or
+submitting any new or modified Slurm launcher. Login-node commands may
+inspect paths, update an idle checkout and submit jobs. Use scratch for all
+outputs.
 
 Provide the complete sequence of commands for the current requested
 workflow in one copy-pasteable shell block, not multiple command blocks.

@@ -1,6 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=m49_global_integrals
 #SBATCH --partition=grace
+#SBATCH --gres=gpu:0
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G
 #SBATCH --time=02:00:00
