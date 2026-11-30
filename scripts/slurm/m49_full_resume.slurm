@@ -26,4 +26,11 @@ BIND=(-B /home -B /scratch -B /gpfs-calypso/scratch:/gpfs-calypso/scratch)
 CONTAINER_SHA=$(singularity exec "${BIND[@]}" "$IMAGE" git -C "$REPO" rev-parse HEAD)
 test "$HOST_SHA" = "$CONTAINER_SHA" || { echo "Host/container Git mismatch"; exit 2; }
 echo "Verified host/container Git SHA: $HOST_SHA"
+if [[ "${M49_CONTINUE_MIGRATED:-0}" == 1 ]]; then
+    [[ "$(git symbolic-ref --short HEAD)" == main ]] || { echo "Use main"; exit 2; }
+    M49_GIT_ARGS+=(--continue-migrated --report "$ROOT/continuation/job_${SLURM_JOB_ID}.json")
+    singularity exec "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" \
+        "$IMAGE" "$PYTHON" -m pytest -q tests/unit/test_m49_migration.py \
+        tests/unit/test_m49_resume_revision_history.py tests/unit/test_m49_restart_rng.py
+fi
 singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" "$IMAGE" "$PYTHON" -u -m scripts.resume_m49_full --run-dir "$ROOT/training/$NAME" --max-epochs "${M49_MAX_EPOCHS:-75}" "${M49_GIT_ARGS[@]}"

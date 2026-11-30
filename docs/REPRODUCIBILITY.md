@@ -314,3 +314,30 @@ the evidence separately, with the actual target SHA. Later resumes verify
 the original backed-up checkpoint and unchanged live manifest/config and
 require the same migration target. Do not modify the original manifest or
 fabricate a recorded source SHA.
+
+
+#### M49 Full DiT post-migration continuation on main
+
+An explicitly requested continuation of the already migrated run can use
+`M49_CONTINUE_MIGRATED=1` with `m49_full_resume.slurm`. It preserves the
+original migration record and verifies the unchanged original manifest,
+configuration, reviewed legacy evidence and backup. It checks clean Git
+ancestry and that scientific sources/configurations still match the
+reviewed afd0bf1b6456 revision. Changes since the original qualified
+revision were reviewed for the frozen endpoint-inclusive Full DiT path:
+new periodic and DiNAT paths are not enabled. The training runner records
+later revision boundaries in resume_revision_history; cross-revision
+numerical equivalence is not asserted. New scientific changes require a
+new review, not a bypass of the initial migration checks.
+
+Use `bash scripts/slurm/m49_submit_full_continuation.sh` to submit cumulative
+targets 125,150,175,200,225,250 (or supply an increasing list of targets).
+Each stage can add at most 25 epochs under the 12-hour Grace allocation.
+A stage already reached is a checked no-op. The run lock protects the
+pre-stage freeze of the current epoch; numbered milestones cannot be
+silently replaced if ahead of or inconsistent with last.pt. No weights,
+scalers, optimizer, RNG, split or learning rate are reset. Existing test
+data remains reserved. Stages depend on successful predecessor completion;
+if one times out, resubmit the unmet targets after inspecting checkpoint
+and accounting status. The original clean legacy worktree remains needed
+to verify the recorded historical evidence, not to execute training.

@@ -79,7 +79,8 @@ def _resume_revision_history(checkpoint, runtime):
 
 
 def run_generative_training(cfg: DictConfig, *, m49_resume_migration: bool = False,
-                            m49_legacy_evidence: dict[str, Any] | None = None) -> dict[str, Any]:
+                            m49_legacy_evidence: dict[str, Any] | None = None,
+                            m49_resume_continuation: bool = False) -> dict[str, Any]:
     """Train one configured generative task without dataset-specific runner logic."""
 
     if "generative" not in cfg:
@@ -115,6 +116,8 @@ def run_generative_training(cfg: DictConfig, *, m49_resume_migration: bool = Fal
     repo_root = Path(__file__).resolve().parents[1]
     runtime_provenance = collect_runtime_provenance(repo_root)
 
+    if m49_resume_continuation and not m49_resume_migration:
+        raise RuntimeError("migrated continuation requires the reviewed migration path")
     if m49_resume_migration and not (strict_resume and resume_existing):
         raise RuntimeError("M49 migration requires an existing strict-resume run")
     if strict_resume and resume_existing:
@@ -279,7 +282,7 @@ def run_generative_training(cfg: DictConfig, *, m49_resume_migration: bool = Fal
             from scripts.resume_m49_full import validate_migration
             revision_migration = validate_migration(
                 manifest, checkpoint, runtime_provenance, run_name,
-                legacy_evidence=m49_legacy_evidence,
+                legacy_evidence=m49_legacy_evidence, continuation=m49_resume_continuation,
             )
             if not all(key in checkpoint for key in (
                 "training_generator_state", "train_loader_generator_state",
@@ -287,6 +290,8 @@ def run_generative_training(cfg: DictConfig, *, m49_resume_migration: bool = Fal
             )):
                 raise RuntimeError("M49 migration requires complete epoch checkpoint")
         resume_revision_history = list(checkpoint.get("resume_revision_history", []))
+        if m49_resume_continuation:
+            resume_revision_history = _resume_revision_history(checkpoint, runtime_provenance)
         if strict_resume and not m49_resume_migration:
             if checkpoint.get("revision_migration") is not None:
                 raise RuntimeError("use the reviewed legacy Full DiT migration launcher for this run")
