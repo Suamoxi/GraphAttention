@@ -31,6 +31,43 @@ def canonical_indices(grid):
     return order.reshape(-1)
 
 
+def validate_m49_report(metrics, *, policy, node_count, epoch, reference_ids, generated_ids):
+    """Validate modern reports and the historical fixed 33^3 evaluator.
+
+    The legacy evaluator required 33^3 stored nodes and dropped the maximum
+    endpoints for physical statistics, but omitted endpoint metadata.
+    Callers must verify the frozen configuration, Cartesian grid and native
+    tensor node counts independently. Never infer a reduced topology.
+    """
+    expected_nodes = {"keep": 33**3, "drop_max": 32**3, "periodic_quotient": 32**3}
+    if policy not in expected_nodes or node_count != expected_nodes[policy]:
+        raise ValueError("unexpected native topology")
+    if (metrics["protocol"] != "m49_validation_checkpoint_v1" or
+            metrics["epoch"] != epoch or metrics["source_checkpoint"] != f"epoch_{epoch:04d}.pt" or
+            metrics["sampling_steps"] != 50 or metrics["sampling_seed"] != 5678 or
+            metrics["reference_split"] != "validation" or
+            metrics["comparison_mode"] != "unpaired_population"):
+        raise ValueError("generation report protocol mismatch")
+    for label, ids in (("reference", reference_ids), ("generated", generated_ids)):
+        population = metrics[label]
+        if (population["count"] != len(ids) or
+                tuple(r["sample_id"] for r in population["per_sample"]) != tuple(ids)):
+            raise ValueError(f"{label} report population mismatch")
+    if ("model_node_count" in metrics and metrics["model_node_count"] != node_count or
+            "periodic_wrap_edges" in metrics and
+            metrics["periodic_wrap_edges"] != (policy == "periodic_quotient") or
+            "endpoint_values_lifted_for_diagnostics" in metrics and
+            metrics["endpoint_values_lifted_for_diagnostics"] != (policy != "keep")):
+        raise ValueError("generation report topology mismatch")
+    if "periodic_endpoint_policy" in metrics:
+        if metrics["periodic_endpoint_policy"] != policy:
+            raise ValueError("generation report topology mismatch")
+        return "explicit_report_metadata"
+    if policy != "keep":
+        raise ValueError("missing endpoint metadata for reduced topology")
+    return "legacy_fixed_33_cube_verified"
+
+
 def snapshot_pdf(values, norm):
     x = np.asarray(values, dtype=np.float64).reshape(-1)
     raw = histogram(x, norm["mean"], norm["std"])
@@ -320,9 +357,20 @@ def main():
                 orders[run] = canonical_indices(g), int(np.prod(g.source_shape)), policy
                 del d
             ix, expected, policy = orders[run]
-            if (n != expected or metrics["periodic_endpoint_policy"] != policy or
-                    metrics["sampling_steps"] != 50 or metrics["sampling_seed"] != 5678):
-                raise ValueError("generation report topology or sampler mismatch")
+            if n != expected:
+                raise ValueError("generation tensor topology mismatch")
+            epoch = int(dest.name.split("_")[3])
+            topology_source = validate_m49_report(
+                metrics, policy=policy, node_count=n, epoch=epoch,
+                reference_ids=split["validation"], generated_ids=ids)
+            summary = json.loads((dest / "summary.json").read_text())
+            if (summary["source_checkpoint"] != f"epoch_{epoch:04d}.pt" or
+                    summary["source_checkpoint_epoch"] != epoch - 1 or
+                    summary["source_run_name"] != run.name or
+                    summary["sampling_solver"] != "heun" or
+                    summary["sampling_steps"] != 50 or summary["sampling_seed"] != 5678 or
+                    summary["reference_population"] != "validation"):
+                raise ValueError(f"generation summary protocol mismatch: {dest}")
             ref = a["target_nondimensional"].reshape(len(ids), n, len(CHANNELS)).numpy()[:, ix, :]
             if not np.array_equal(ref, canonical):
                 raise ValueError(f"saved reference differs from reread CFD after Cartesian mapping: {dest}")
@@ -331,6 +379,7 @@ def main():
             emit("generated", out / run.name / f"epoch_{metrics['epoch']:04d}_heun50.json.gz",
                  values, ids, metrics["generated"], chronological=False, run=run.name,
                  epoch=metrics["epoch"], steps=50, endpoint_policy=policy,
+                 report_topology_source=topology_source,
                  generation=str(dest.relative_to(root)))
             del a, values, metrics
     write(out / "index.json", dict(**common, phase=args.phase,

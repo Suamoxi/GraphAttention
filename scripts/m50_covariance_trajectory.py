@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from scripts.m50_population_audit import canonical_indices
+from scripts.m50_population_audit import canonical_indices, validate_m49_report
 from scripts.m49_one_point_pdfs import CHANNELS
 
 STEPS = 50
@@ -166,9 +166,9 @@ def main():
     metrics = json.loads((ordinary / "physical_metrics.json").read_text())
     summary = json.loads((ordinary / "summary.json").read_text())
     batch_size = int(OmegaConf.load(ordinary / "generation_config.yaml").batch_size)
-    if (metrics["epoch"] != args.epoch or metrics["sampling_steps"] != STEPS or
-            metrics["sampling_seed"] != SEED or metrics["periodic_endpoint_policy"] != policy or
-            summary["source_checkpoint"] != ckpt or summary["source_checkpoint_epoch"] != args.epoch-1 or
+    if (summary["source_checkpoint"] != ckpt or summary["source_checkpoint_epoch"] != args.epoch-1 or
+            summary["source_run_name"] != run.name or summary["model"] != model_class or
+            summary["sampling_steps"] != STEPS or summary["sampling_seed"] != SEED or
             summary["sampling_solver"] != "heun" or summary["reference_population"] != "validation"):
         raise ValueError("existing standard evaluation has different provenance")
     dataset = instantiate(source.data)
@@ -181,6 +181,18 @@ def main():
     order = canonical_indices(grid)
     layout = spectral_layout(grid.shape, grid.spacing)
     n = mesh.num_nodes
+    original = torch.load(ordinary/"generated_validation.pt", map_location="cpu", weights_only=True)
+    generated_ids = tuple(f"gen_{i:06d}" for i in range(len(ids)))
+    if (tuple(original["reference_ids"]) != ids or tuple(original["generated_ids"]) != generated_ids or
+            tuple(original["node_counts"]) != (n,)*len(ids) or
+            original["sampling_steps"] != STEPS or original["sampling_seed"] != SEED or
+            original["sampling_solver"] != "heun" or original["sampling_method"] != "flow_ode" or
+            original["generated_reference_pairing"]):
+        raise ValueError("ordinary generation tensor protocol mismatch")
+    topology_source = validate_m49_report(
+        metrics, policy=policy, node_count=n, epoch=args.epoch,
+        reference_ids=ids, generated_ids=generated_ids)
+    del original
     coords = mesh.coords.detach().cpu()
     scalers = torch.load(run/"standardizers.pt", map_location="cpu", weights_only=True)
     channels = tuple(scalers["inputs"]["channel_names"])
@@ -266,7 +278,8 @@ def main():
         trajectory[str(step/STEPS)] = {arm:aggregate(rec) for arm, rec in arms.items()}
     write(out/"trajectory.json",dict(
         protocol="m50_covariance_trajectory_v1",run=run.name,epoch=args.epoch,
-        model_class=model_class,endpoint_policy=policy,checkpoint=ckpt,checkpoint_sha256=digest,
+        model_class=model_class,endpoint_policy=policy,report_topology_source=topology_source,
+        checkpoint=ckpt,checkpoint_sha256=digest,
         provenance=collect_runtime_provenance(),reference_ids=ids,steps=STEPS,sampling_seed=SEED,
         observation_steps=list(OBSERVE),extra_model_calls_per_batch=len(OBSERVE),
         channel_names=channels,training_scales=scales.tolist(),grid_shape=grid.shape,

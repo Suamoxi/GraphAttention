@@ -59,7 +59,15 @@ git pull --ff-only origin main
 sbatch scripts/slurm/m50_population_audit.slurm
 ```
 
-The launcher runs numerical unit tests before the audit. Outputs:
+The launcher runs numerical unit tests before the audit. Historical M49
+reports from the original fixed 33^3 evaluator can omit endpoint metadata.
+Only accept this legacy case when frozen configuration, Cartesian geometry,
+native tensor node counts, report protocol and population IDs agree;
+record `report_topology_source` in generated reports and trajectories.
+Reduced topologies must have explicit matching metadata. Never overwrite
+old physical reports or regenerate a field solely to add metadata.
+
+Outputs:
 `/scratch/coop/theret/GraphAttention_runs/m50/statistical_audit/job_JOBID/`
 with index.json and compressed JSON per population (all individual
 histograms and physics). The reference/ generated phases can run
