@@ -6,7 +6,11 @@ No test fields are read, no clipping, no normalization refit.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
+import os
+import shutil
+import tempfile
 from pathlib import Path
 from time import perf_counter
 
@@ -122,6 +126,33 @@ def validate_checkpoint(checkpoint, source, epoch, *, sampling_study=False):
     return model_class, endpoint_policy
 
 
+def freeze_last_checkpoint(run, source, epoch):
+    """Preserve exactly the requested last.pt as a new immutable milestone.
+
+    Share the training launcher's advisory lock and never overwrite a numbered
+    checkpoint. Validate a private copy before publishing it atomically.
+    """
+    milestone = run / f"epoch_{epoch:04d}.pt"
+    if milestone.is_file():
+        return milestone
+    lock_path = run.parent / f"{run.name}.lock"
+    with lock_path.open("a+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("training run is locked; finish training before freezing last.pt") from exc
+        if milestone.is_file():
+            return milestone
+        with tempfile.TemporaryDirectory(prefix=".m49_freeze_", dir=run) as scratch:
+            candidate = Path(scratch) / milestone.name
+            shutil.copyfile(run / "last.pt", candidate)
+            checkpoint = torch.load(candidate, map_location="cpu", weights_only=True)
+            validate_checkpoint(checkpoint, source, epoch)
+            del checkpoint
+            os.link(candidate, milestone)  # exclusive publish; no existing milestone can be replaced
+        print(f"Frozen validated last.pt as {milestone}", flush=True)
+    return milestone
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--run-dir", type=Path, required=True)
@@ -129,6 +160,8 @@ def main():
     p.add_argument("--steps", type=int, choices=(50,100,200), default=50)
     p.add_argument("--sampling-study", action="store_true")
     p.add_argument("--boundary", action="store_true")
+    p.add_argument("--freeze-last", action="store_true",
+                   help="If the numbered milestone is absent, freeze last.pt only if its epoch/update exactly match")
     p.add_argument("--batch-size", type=int, default=8)
     args = p.parse_args()
     if args.batch_size < 1:
@@ -141,6 +174,8 @@ def main():
         raise ValueError("expected frozen M49 blocked split")
     source = OmegaConf.load(run/"resolved_config.yaml")
     ckpt_name = f"epoch_{args.epoch:04d}.pt"
+    if args.freeze_last:
+        freeze_last_checkpoint(run, source, args.epoch)
     checkpoint = torch.load(run/ckpt_name, map_location="cpu", weights_only=True)
     model_class, endpoint_policy = validate_checkpoint(
         checkpoint, source, args.epoch, sampling_study=args.sampling_study,
