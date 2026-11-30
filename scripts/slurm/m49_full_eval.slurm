@@ -18,7 +18,12 @@ BATCH=${M49_EVAL_BATCH_SIZE:-8}
 [[ "$BATCH" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid inference batch size"; exit 2; }
 [[ "$EPOCH" =~ ^[1-9][0-9]{0,3}$ ]] && (( EPOCH <= 1000 )) || { echo "Invalid epoch"; exit 2; }
 printf -v CKPT "epoch_%04d.pt" "$EPOCH"
-test -s "$RUN/$CKPT" || { echo "Missing immutable checkpoint: $RUN/$CKPT"; exit 2; }
+FREEZE=()
+if [[ ! -s "$RUN/$CKPT" ]]; then
+    [[ "${M49_FREEZE_LAST:-0}" == 1 ]] || { echo "Missing immutable checkpoint: $RUN/$CKPT"; exit 2; }
+    test -s "$RUN/last.pt" || { echo "Missing last.pt"; exit 2; }
+    FREEZE=(--freeze-last)
+fi
 cd "$REPO"
 test -d .git && test -z "$(git status --porcelain)" || { echo "Use a clean standalone checkout"; exit 2; }
 BIND=(-B /home -B /scratch -B /gpfs-calypso/scratch:/gpfs-calypso/scratch)
@@ -27,4 +32,4 @@ singularity exec "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" "$IMAGE" "$PYTH
 # Reuse the qualified training microbatch by default. Inference needs no
 # backward activations or optimizer state; larger values remain opt-in.
 echo "Full DiT inference epoch=$EPOCH batch_size=$BATCH"
-singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" "$IMAGE" "$PYTHON" -u -m scripts.evaluate_m49_generation --run-dir "$RUN" --epoch "$EPOCH" --steps 50 --batch-size "$BATCH" --boundary
+singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" "$IMAGE" "$PYTHON" -u -m scripts.evaluate_m49_generation --run-dir "$RUN" --epoch "$EPOCH" --steps 50 --batch-size "$BATCH" --boundary "${FREEZE[@]}"
