@@ -38,6 +38,29 @@ APPROVED_PATHS = frozenset({
     "tests/unit/test_m47_10_evaluation.py",
     "docs/M47_10_RELATIVE_UNIQUE_PERIODIC_CAMPAIGN.md",
     "docs/M47_10_CONTINUATION_AND_EVALUATION.md",
+    # Reviewed M49/M50 analysis and inference-only changes through bc0c882,
+    # and M47.11 benchmark-only code. Flow Matching training is unchanged.
+    "docs/M50_AMPLITUDE_DIAGNOSTICS.md",
+    "docs/NUMERICAL_CONVENTIONS.md",
+    "docs/TRACEABILITY.md",
+    "configs/generate_generative.yaml",
+    "scripts/generate_generative.py",
+    "scripts/evaluate_m49_generation.py",
+    "scripts/m50_covariance_trajectory.py",
+    "scripts/m50_population_audit.py",
+    "scripts/slurm/m49_full_eval.slurm",
+    "scripts/slurm/m50_covariance_trajectory.slurm",
+    "scripts/slurm/m50_population_audit.slurm",
+    "scripts/slurm/m50_stochastic_eval.slurm",
+    "tests/unit/test_m49_evaluation_checkpoint.py",
+    "tests/unit/test_m50_covariance_trajectory.py",
+    "tests/unit/test_m50_population_audit.py",
+    "tests/unit/test_flow_matching_generation.py",
+    "src/graph_attention/tasks/flow_matching.py",
+    "scripts/benchmark_m47_11.py",
+    "scripts/slurm/m47_11_runtime_benchmark.slurm",
+    "tests/unit/test_m47_11_runtime.py",
+    "docs/M47_11_RUNTIME_BENCHMARK.md",
 })
 
 
@@ -83,6 +106,13 @@ def reviewed_revision_delta(repo: Path, original: str, current: str) -> dict:
     recent = sorted(_git(repo, "diff", "--name-only", "--no-renames",
                          REVIEWED_BASE, current).splitlines())
     unexpected = set(recent) - APPROVED_PATHS
+    # The sampler-only delta was reviewed at this exact blob, not a
+    # blanket permission for future Flow Matching training edits.
+    flow = "src/graph_attention/tasks/flow_matching.py"
+    if flow in recent and _git(repo, "rev-parse", f"{current}:{flow}") != _git(
+        repo, "rev-parse", "bc0c88259061e5eec9d0d16ef174fb18ba8c3a0d:" + flow
+    ):
+        unexpected.add(flow)
     if unexpected:
         raise RuntimeError("unreviewed paths after M47.10 baseline: " + ", ".join(sorted(unexpected)))
     return {
