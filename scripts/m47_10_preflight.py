@@ -10,7 +10,7 @@ Stages:
           forward, backward and one AdamW update using synthetic standardized
           Flow Matching states and a real frozen training mesh/condition.
   verify  Check the real-mesh gate (A1/A2) or mesh+GPU feasibility (A3)
-          at the exact Git revision and with unchanged qualified inputs.
+          with identical scoped training/preflight code and qualified inputs.
           Numerical GPU parity tests remain separate diagnostics.
 """
 from __future__ import annotations
@@ -34,13 +34,14 @@ from graph_attention.geometry.relative import edge_relative_displacement
 from graph_attention.tasks import FlowMatchingTask
 from graph_attention.training.data_pipeline import GraphTaskCollator, task_batch_to_device
 from graph_attention.training.model_factory import instantiate_controlled_model
+from graph_attention.training.m47_10_resume import preflight_code_sha256
 from scripts.m47_qualified_setup import (
     eligible_sample_ids, validate_dataset_paths, verify_generated_references,
 )
 from scripts.m47_reference_conditioning import CONDITION_NAMES
 from scripts.train_m43_b_multires import FIELDS, _forward, build_recipe
 
-PROTOCOL = "m47_10_real_mesh_a3_gpu_preflight_v1"
+PROTOCOL = "m47_10_real_mesh_a3_gpu_preflight_v2"
 EXPECTED_SIDES = {spec.case_id: spec.side for spec in DEFAULT_M43_CASES}
 
 
@@ -64,9 +65,11 @@ def identity(args: argparse.Namespace) -> dict:
         case.replace("/", "_"): sha256(args.reference_dir / (case.replace("/", "_") + ".yaml"))
         for case in EXPECTED_SIDES
     }
+    revision = git_sha(args.repo)
     return {
         "protocol": PROTOCOL,
-        "git_sha": git_sha(args.repo),
+        "git_sha": revision,
+        "execution_code_sha256": preflight_code_sha256(args.repo, revision),
         "qualified_manifest_sha256": sha256(args.qualified_manifest),
         "source_inventory_sha256": sha256(args.source_inventory),
         "selection_policy_sha256": sha256(args.selection_policy),
@@ -88,8 +91,28 @@ def require_report(path: Path, expected: dict, stage: str) -> dict:
     data = json.loads(path.read_text())
     if data.get("stage") != stage or data.get("status") != "passed":
         raise RuntimeError(f"{path}: {stage} preflight did not pass")
-    if data.get("identity") != expected:
-        raise RuntimeError(f"{path}: preflight input/revision identity differs")
+    actual = data.get("identity")
+    if not isinstance(actual, dict):
+        raise RuntimeError(f"{path}: missing preflight identity")
+    # Only the whole-repository Git SHA is provenance-only for v2. Every
+    # input, path and scoped code hash must match exactly. Older reports
+    # retain strict identity checks; a v1 report cannot qualify v2.
+    scoped = (actual.get("protocol") == expected.get("protocol") == PROTOCOL
+              and isinstance(actual.get("execution_code_sha256"), str)
+              and len(actual["execution_code_sha256"]) == 64
+              and isinstance(expected.get("execution_code_sha256"), str)
+              and len(expected["execution_code_sha256"]) == 64)
+    ignored = {"git_sha"} if scoped else set()
+    changed = sorted(k for k in set(actual) | set(expected)
+                     if k not in ignored and (k not in actual or k not in expected or actual[k] != expected[k]))
+    if changed:
+        differences = {k: {"report": actual.get(k), "current": expected.get(k)}
+                       for k in changed}
+        raise RuntimeError(f"{path}: preflight input/revision identity differs: "
+                           + json.dumps(differences, sort_keys=True))
+    if scoped and actual.get("git_sha") != expected.get("git_sha"):
+        print(f"[M47.10] {stage} report git={actual.get('git_sha')} accepted at "
+              f"git={expected.get('git_sha')}; scoped code and all inputs identical", flush=True)
     return data
 
 

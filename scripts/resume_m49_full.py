@@ -141,8 +141,20 @@ def verify_continuation(repo, record, checkpoint, runtime, cfg, manifest):
                        cwd=repo, check=True)
     # Do not silently resume after additional, unreviewed changes to scientific
     # sources/configurations. No detached checkout is needed.
+    # M47-specific revision bookkeeping is not imported by the Full DiT
+    # runner. All other shared sources remain under the reviewed science gate.
     subprocess.run(["git", "diff", "--quiet", REVIEWED_CONTINUATION, target,
-                    "--", *SCIENCE_PATHS], cwd=repo, check=True)
+                    "--", *SCIENCE_PATHS,
+                    ":(exclude)src/graph_attention/training/m47_10_resume.py"],
+                   cwd=repo, check=True)
+    # The original scaler/checkpoint I/O functions are now re-exported from
+    # a shared module outside src. Qualify exactly the reviewed relocation.
+    helper = subprocess.check_output(
+        ["git", "rev-parse", f"{target}:scripts/generative_checkpoint_io.py"],
+        cwd=repo, text=True,
+    ).strip()
+    if helper != "efc1b3515a17386dff71dea114d845a3b8c7a8dc":
+        raise RuntimeError("unreviewed shared checkpoint I/O implementation")
     if (str(cfg.model._target_).rsplit(".", 1)[-1] != "FullDiTGraphTransformer"
             or str(cfg.data.get("periodic_endpoint_policy", "keep")) != "keep"
             or int(cfg.generative.batch_size) != 8

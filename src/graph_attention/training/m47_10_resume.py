@@ -1,9 +1,9 @@
 """Narrow, opt-in M47.10 continuation of the three November 2026 runs.
 
 The immutable training manifest and checkpoint signature remain authoritative.
-Only the explicitly reviewed historical revisions and infrastructure-only
-changes from the reviewed main baseline are accepted. This is not a
-claim of cross-revision bitwise numerical equivalence.
+The frozen scientific training dependency scope must match reviewed code.
+Unrelated campaign files may change without invalidating the checkpoint.
+This is not a claim of cross-revision bitwise numerical equivalence.
 """
 from __future__ import annotations
 
@@ -22,57 +22,36 @@ ORIGINAL_REVISIONS = {
 # M49 analysis/evaluation/launchers and generic train_generative resume
 # bookkeeping (the three helpers imported by M43-B are unchanged).
 REVIEWED_BASE = "31e9a5aad4384cb16a3d87b58e5cbc19193b9509"
-APPROVED_PATHS = frozenset({
-    "src/graph_attention/training/m47_10_resume.py",
+# The complete scientific delta through this revision was reviewed: M47
+# changes are the original reviewed continuation, inference-only source
+# support, and 100->150->200 orchestration. The intervening M49/M50
+# commits do not change the A3 training objective/model or its helpers.
+REVIEWED_TRAINING_REVISION = "7f512bb1745de25d5f5010a4ff0e58212fae720e"
+
+# Conservative shared-library scope: a changed/new src file or a change
+# to an actual M47 recipe, selection rule or training dependency requires
+# review. Unrelated launchers, analyses, tests and documentation do not.
+TRAINING_PATHS = (
+    "src",
+    "pyproject.toml", "setup.py", "setup.cfg",
+    "configs/model/dinat_dit.yaml",
+    "configs/m46_stationary_selection_reviewed_legacy.json",
+    "scripts/__init__.py",
     "scripts/train_m43_b_multires.py",
-    "scripts/slurm/m47_10_train_common.sh",
-    "scripts/slurm/m47_10_train_a3.slurm",
-    "scripts/slurm/m47_10_submit_a3_200.sh",
-    "docs/M47_10_A3_LONG_TRAINING.md",
-    "scripts/slurm/m47_10_mesh_preflight.slurm",
-    "scripts/slurm/m47_10_submit_resume.sh",
-    "scripts/m47_10_evaluate.py",
-    "scripts/m47_10_compare.py",
-    "scripts/m47_10_metrics.py",
-    "scripts/m47_9b_boundary_metrics.py",
-    "scripts/slurm/m47_10_evaluate.slurm",
-    "scripts/slurm/m47_10_compare.slurm",
-    "tests/unit/test_m47_10_resume.py",
-    "tests/unit/test_m47_10_evaluation.py",
-    "docs/M47_10_RELATIVE_UNIQUE_PERIODIC_CAMPAIGN.md",
-    "docs/M47_10_CONTINUATION_AND_EVALUATION.md",
-    # Reviewed M49/M50 analysis and inference-only changes through bc0c882,
-    # and M47.11 benchmark-only code. Flow Matching training is unchanged.
-    "docs/M50_AMPLITUDE_DIAGNOSTICS.md",
-    "docs/NUMERICAL_CONVENTIONS.md",
-    "docs/TRACEABILITY.md",
-    "configs/generate_generative.yaml",
-    "scripts/generate_generative.py",
-    "scripts/evaluate_m49_generation.py",
-    "scripts/m50_covariance_trajectory.py",
-    "scripts/m50_population_audit.py",
-    "scripts/slurm/m49_full_eval.slurm",
-    "scripts/slurm/m50_covariance_trajectory.slurm",
-    "scripts/slurm/m50_population_audit.slurm",
-    "scripts/slurm/m50_stochastic_eval.slurm",
-    "tests/unit/test_m49_evaluation_checkpoint.py",
-    "tests/unit/test_m50_covariance_trajectory.py",
-    "tests/unit/test_m50_population_audit.py",
-    "tests/unit/test_flow_matching_generation.py",
-    "src/graph_attention/tasks/flow_matching.py",
-    "scripts/benchmark_m47_11.py",
-    "scripts/slurm/m47_11_runtime_benchmark.slurm",
-    "tests/unit/test_m47_11_runtime.py",
-    "docs/M47_11_RUNTIME_BENCHMARK.md",
-    "scripts/collect_m47_11_analysis.py",
-    "scripts/m47_10_contract.py",
-    "scripts/collect_m47_10_analysis.py",
-    "scripts/slurm/m47_10_submit_eval.sh",
-    "scripts/slurm/m47_collect_analysis.slurm",
-    "tests/unit/test_m47_10_collection.py",
-    "docs/M47_10_EVALUATION.md",
-    "AGENTS.md",  # analysis collection workflow documentation only
-})
+    "scripts/generative_checkpoint_io.py",
+    "scripts/m47_qualified_setup.py",
+    "scripts/m47_reference_conditioning.py",
+    "scripts/m46_stationarity_selection.py",
+)
+# These two exact blobs only relocate the original three shared checkpoint
+# helpers. The old runner re-exports them for its existing callers.
+REVIEWED_TRAINING_BLOBS = {
+    "scripts/train_m43_b_multires.py": "c2a1675a80192b51077413326de918d9359f15a0",
+    "scripts/generative_checkpoint_io.py": "efc1b3515a17386dff71dea114d845a3b8c7a8dc",
+}
+RESUME_GUARD_PATH = "src/graph_attention/training/m47_10_resume.py"
+PREFLIGHT_PATHS = TRAINING_PATHS + ("scripts/m47_10_preflight.py",)
+
 
 
 def digest(content: Mapping[str, Any]) -> str:
@@ -101,12 +80,38 @@ def _git(repo: Path, *args: str) -> str:
     ).strip()
 
 
+def scoped_code_sha256(repo: Path, revision: str, paths: tuple[str, ...]) -> str:
+    """Hash tracked path names, modes and Git object IDs for the code scope.
+
+    The caller must enforce a clean working tree at execution. This is
+    intentionally broader than an exact dynamic Python import graph.
+    """
+    tree = subprocess.check_output(
+        ["git", "-C", str(repo), "ls-tree", "-r", "-z", revision, "--", *paths],
+    )
+    if not tree:
+        raise RuntimeError("empty M47.10 code fingerprint scope")
+    return hashlib.sha256(tree).hexdigest()
+
+
+def preflight_code_sha256(repo: Path, revision: str) -> str:
+    if _git(repo, "rev-parse", "HEAD") != revision or _git(repo, "status", "--porcelain"):
+        raise RuntimeError("M47.10 preflight requires the identified clean checkout")
+    return scoped_code_sha256(repo, revision, PREFLIGHT_PATHS)
+
+
+def changed_training_paths(repo: Path, current: str) -> list[str]:
+    return sorted(_git(repo, "diff", "--name-only", "--no-renames",
+                       REVIEWED_TRAINING_REVISION, current, "--", *TRAINING_PATHS).splitlines())
+
+
 def reviewed_revision_delta(repo: Path, original: str, current: str) -> dict:
     if original not in ORIGINAL_REVISIONS.values():
         raise RuntimeError("unknown original M47.10 revision")
     if _git(repo, "rev-parse", "HEAD") != current or _git(repo, "status", "--porcelain"):
         raise RuntimeError("M47.10 requires the identified clean checkout")
-    for ancestor, descendant in ((original, REVIEWED_BASE), (REVIEWED_BASE, current)):
+    for ancestor, descendant in ((original, REVIEWED_BASE), (REVIEWED_BASE, REVIEWED_TRAINING_REVISION),
+                                 (REVIEWED_TRAINING_REVISION, current)):
         if subprocess.run(
             ["git", "-C", str(repo), "merge-base", "--is-ancestor", ancestor, descendant],
             check=False,
@@ -116,23 +121,31 @@ def reviewed_revision_delta(repo: Path, original: str, current: str) -> dict:
                              original, REVIEWED_BASE).splitlines())
     recent = sorted(_git(repo, "diff", "--name-only", "--no-renames",
                          REVIEWED_BASE, current).splitlines())
-    unexpected = set(recent) - APPROVED_PATHS
-    # The sampler-only delta was reviewed at this exact blob, not a
-    # blanket permission for future Flow Matching training edits.
-    flow = "src/graph_attention/tasks/flow_matching.py"
-    if flow in recent and _git(repo, "rev-parse", f"{current}:{flow}") not in {
-        _git(repo, "rev-parse", "bc0c88259061e5eec9d0d16ef174fb18ba8c3a0d:" + flow),
-        "59d1751a77f39dc164dab601082953efd747df4a",  # reviewed explicit ODE source, inference-only
-    }:
-        unexpected.add(flow)
+    changed = changed_training_paths(repo, current)
+    unexpected = set(changed) - {RESUME_GUARD_PATH}
+    # Allow exactly the reviewed relocation, not arbitrary future edits.
+    for path, blob in REVIEWED_TRAINING_BLOBS.items():
+        try:
+            actual = _git(repo, "rev-parse", f"{current}:{path}")
+        except subprocess.CalledProcessError:
+            unexpected.add(path)
+            continue
+        if actual == blob:
+            unexpected.discard(path)
+        else:
+            unexpected.add(path)
     if unexpected:
-        raise RuntimeError("unreviewed paths after M47.10 baseline: " + ", ".join(sorted(unexpected)))
+        raise RuntimeError("unreviewed paths in M47.10 training dependencies: " + ", ".join(sorted(unexpected)))
     return {
         "original_revision": original,
         "execution_revision": current,
         "reviewed_baseline_revision": REVIEWED_BASE,
         "historical_changed_paths": historical,
         "continuation_changed_paths": recent,
+        "reviewed_training_revision": REVIEWED_TRAINING_REVISION,
+        "changed_training_dependency_paths": changed,
+        "training_dependency_code_sha256": scoped_code_sha256(repo, current, TRAINING_PATHS),
+        "unrelated_repository_changes_allowed": True,
         "numerical_equivalence_asserted": False,
     }
 

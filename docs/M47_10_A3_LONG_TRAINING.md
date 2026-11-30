@@ -18,7 +18,7 @@ On a clean idle main checkout:
     git pull --ff-only origin main
     bash scripts/slurm/m47_10_submit_a3_200.sh
 
-Launcher requalifies the existing data and GPU at the current revision,
+Launcher requalifies the existing data and GPU using scoped code/input hashes,
 archives previous preflight reports, submits stage 150 and stage 200
 with afterok dependencies (cancel on invalid dependency), and a CPU-only
 collector with afterany on all submitted stages. If 150 already exists
@@ -41,3 +41,26 @@ This is a training-only continuation. Physical evaluation of A3 at
 150 and 200, with matched epoch-100 Gaussian cores and frozen validation
 references, is a separate follow-up; training MSE alone cannot establish
 cross-component covariance recovery. No optimization changes are enabled.
+
+## Concurrent campaign development
+
+Job 524698 failed before the GPU optimizer step: the mesh report and GPU
+preflight identities differed. Protocol v2 records each actual Git SHA,
+but matches the relevant code tree hash and all input identities rather
+than requiring the entire repository SHA to remain identical. An unrelated
+M49/M50 script or documentation commit no longer invalidates A3. Changed
+shared library/model/task code, frozen input hashes or the training recipe
+still invalidate qualification; reports print the mismatched fields.
+The resume check compares the conservative training dependency scope to
+the reviewed revision plus exact relocated checkpoint helper/trainer blobs.
+The existing manifest, optimizer, RNG and checkpoint checks are unchanged.
+
+The same three checkpoint I/O helpers are used by both trainers through
+a shared module. M49 Full DiT continuation excludes only the M47-specific
+resume guard from its shared-source comparison and verifies the reviewed
+checkpoint I/O blob. This is a software-only isolation change; no scientific
+equivalence or target-GPU performance result is asserted.
+
+Do not pull over any running or queued jobs using the checkout. Remote
+commits alone cannot change it; preflight compatibility across unrelated
+changes is not permission to modify a live process's source tree.

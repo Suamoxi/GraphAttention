@@ -49,7 +49,7 @@ from scripts.m47_reference_conditioning import CONDITION_NAMES
 from scripts.m47_qualified_setup import (
     eligible_sample_ids, validate_dataset_paths, verify_generated_references,
 )
-from scripts.train_generative import (
+from scripts.generative_checkpoint_io import (
     _atomic_torch_save,
     _load_standardizers,
     _validate_generative_standardizers,

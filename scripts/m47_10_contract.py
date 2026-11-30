@@ -7,7 +7,7 @@ from omegaconf import OmegaConf
 from graph_attention.data.m47_variants import M47VariantDataset
 from graph_attention.training.m47_10_resume import require_same_manifest, verified_content
 from scripts.m47_10_preflight import dataset_and_split, identity
-from scripts.train_generative import _load_standardizers, _validate_generative_standardizers
+from scripts.generative_checkpoint_io import _load_standardizers, _validate_generative_standardizers
 from scripts.train_m43_b_multires import _manifest_signature, _references_signature, build_recipe
 
 

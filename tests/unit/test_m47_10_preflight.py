@@ -81,3 +81,17 @@ def test_mesh_only_gate_independent_of_gpu_precision_checks(tmp_path):
         verify(SimpleNamespace(output_root=tmp_path, verify_scope="mesh"), {
             **identity, "git_sha": "different",
         })
+
+
+def test_v2_preflight_allows_only_unrelated_revision_changes(tmp_path):
+    from scripts.m47_10_preflight import PROTOCOL
+    original = {"protocol": PROTOCOL, "git_sha": "first",
+                "execution_code_sha256": "a" * 64, "qualified_manifest_sha256": "same"}
+    path = tmp_path / "mesh.json"
+    atomic_write(path, {"stage": "mesh", "status": "passed", "identity": original})
+    assert require_report(path, {**original, "git_sha": "second"}, "mesh")["status"] == "passed"
+    for field, value in (("execution_code_sha256", "b"*64),
+                         ("qualified_manifest_sha256", "different"),
+                         ("protocol", "obsolete")):
+        with pytest.raises(RuntimeError, match=field):
+            require_report(path, {**original, field: value}, "mesh")
