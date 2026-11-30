@@ -25,4 +25,10 @@ OUT="$ROOT/evaluations/job_$ID"
 mkdir -p "$OUT"
 printf '{"job_id":"%s","epoch":%s,"scope":"%s","submitted_revision":"%s"}\n' \
     "$ID" "$EPOCH" "$SCOPE" "$SHA" > "$OUT/submission.json"
-printf 'Evaluation array: %s\nOutput: %s\nCollect after completion: python3 -m scripts.collect_m47_10_analysis %s\n' "$ID" "$OUT" "$ID"
+printf 'Evaluation array: %s\nOutput: %s\n' "$ID" "$OUT"
+COLLECT=$(sbatch --parsable --dependency="afterany:$ID" scripts/slurm/m47_collect_analysis.slurm m47_10 "$ID") || {
+    echo "Evaluation submitted; submit collection separately with: sbatch --dependency=afterany:$ID scripts/slurm/m47_collect_analysis.slurm m47_10 $ID" >&2
+    exit 1
+}
+COLLECT=${COLLECT%%;*}
+printf 'Collection job: %s (after any evaluation outcome)\nZIP directory: %s/analysis_bundles/\n' "$COLLECT" "$ROOT"

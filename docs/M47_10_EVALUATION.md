@@ -46,9 +46,11 @@ Generated nondimensional conservative fields saved by default as canonical
 Cartesian arrays on scratch (A1 includes endpoints). Disable with
 M47_10_STORE_FIELDS=0. No large fields are included in upload archives.
 
-After the evaluation array is terminal, run:
+The evaluation launcher automatically submits a CPU-only Slurm collector
+with an afterany dependency on the entire evaluation array. To collect an
+already-terminal array again, run:
 
-    python3 -m scripts.collect_m47_10_analysis ARRAY_JOB_ID
+    sbatch scripts/slurm/m47_collect_analysis.slurm m47_10 ARRAY_JOB_ID
 
 The collector creates comparison.json and comparison.csv, checks
 common provenance and paired core hashes, retains per-draw differences,
@@ -59,6 +61,6 @@ histories and signatures. One compressed ZIP appears at:
 
 For training-only results, omit the job ID:
 
-    python3 -m scripts.collect_m47_10_analysis
+    sbatch scripts/slurm/m47_collect_analysis.slurm m47_10
 
 No GPU results or numerical test success are claimed until the jobs execute.

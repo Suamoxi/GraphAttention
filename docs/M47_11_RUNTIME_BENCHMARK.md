@@ -46,9 +46,11 @@ Outputs: /scratch/coop/theret/GraphAttention_runs/m47_11_runtime/job_JOBID/
 Collect all available analysis inputs, including failed-mode logs and
 Slurm accounting, into one compressed upload after the job:
 
-    python3 scripts/collect_m47_11_analysis.py JOBID
+    sbatch scripts/slurm/m47_collect_analysis.slurm m47_11 JOBID
 
-The ZIP is created in the campaign's analysis_bundles directory on scratch.
+The collector uses a CPU-only Slurm allocation. If the benchmark is still
+running, add --dependency=afterany:JOBID to sbatch. The ZIP is created in
+the campaign's analysis_bundles directory on scratch.
 It includes a manifest listing missing files (including for failed jobs).
 Keep audit_step_*.pt on scratch unless parity investigation is needed.
 

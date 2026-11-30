@@ -378,6 +378,21 @@ Do not change files beneath jobs actively using the same checkout; finish
 or stop those jobs before pulling changes there. Leave already-running
 legacy checkouts alone.
 
+## Slurm execution and command delivery
+
+Never run Python programs, tests, benchmarks, evaluations, analysis or
+artifact collection on a cluster login node. Launch all Python commands
+inside a Slurm allocation (typically sbatch or srun), with the established
+Singularity image and Python environment on Grace. CPU-only jobs should
+request zero GPUs. Login-node commands may inspect paths, update an idle
+checkout and submit jobs. Use scratch for all outputs.
+
+Provide the complete sequence of commands for the current requested
+workflow in one copy-pasteable shell block, not multiple command blocks.
+Use Slurm dependencies where practical to collect the artifacts after
+their producing jobs reach a terminal state, including failures.
+Print job IDs and archive paths; never require manual file selection.
+
 ## Analysis artifact collection
 
 For every experiment, benchmark, evaluation, or analysis requiring results

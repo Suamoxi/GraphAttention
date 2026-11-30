@@ -65,6 +65,7 @@ APPROVED_PATHS = frozenset({
     "scripts/m47_10_contract.py",
     "scripts/collect_m47_10_analysis.py",
     "scripts/slurm/m47_10_submit_eval.sh",
+    "scripts/slurm/m47_collect_analysis.slurm",
     "tests/unit/test_m47_10_collection.py",
     "docs/M47_10_EVALUATION.md",
     "AGENTS.md",  # analysis collection workflow documentation only
