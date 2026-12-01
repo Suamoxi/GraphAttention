@@ -11,6 +11,7 @@ used by ``_GenericTaskAdapter``.
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import sys
 import time
@@ -183,6 +184,17 @@ def run_generative_training(cfg: DictConfig, *, m49_resume_migration: bool = Fal
             raise RuntimeError("resume excluded IDs differ")
         if explicit_split_file is not None and manifest["sample_ids"] != list(sample_ids):
             raise RuntimeError("resume dataset inventory differs")
+    frozen = None
+    frozen_path = settings.get("frozen_standardizers_file")
+    if frozen_path is not None:
+        with Path(str(frozen_path)).open("rb") as stream:
+            actual_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if actual_digest != settings.get("frozen_standardizers_sha256"):
+            raise RuntimeError("frozen standardizer artifact hash mismatch")
+        frozen = _load_standardizers(Path(str(frozen_path)))
+        if (tuple(frozen.train_sample_ids) != tuple(split.train_ids)
+                or frozen.physical_nondimensionalization != task.physical_nondimensionalization):
+            raise RuntimeError("frozen standardizers disagree with configured split/preprocessing")
     if resume_existing:
         standardizers = _load_standardizers(output_dir / "standardizers.pt")
         if tuple(standardizers.train_sample_ids) != tuple(split.train_ids):
@@ -191,6 +203,8 @@ def run_generative_training(cfg: DictConfig, *, m49_resume_migration: bool = Fal
             raise RuntimeError(
                 "resume physical nondimensionalization does not match saved standardizers"
             )
+    elif frozen is not None:
+        standardizers = frozen
     else:
         standardizers = fit_train_standardizers(
             task,
@@ -199,6 +213,14 @@ def run_generative_training(cfg: DictConfig, *, m49_resume_migration: bool = Fal
             split,
         )
     _validate_generative_standardizers(standardizers)
+    if frozen is not None and any(
+        current.channel_names != original.channel_names
+        or not torch.equal(current.mean, original.mean)
+        or not torch.equal(current.scale, original.scale)
+        for current, original in ((standardizers.inputs, frozen.inputs),
+                                  (standardizers.targets, frozen.targets))
+    ):
+        raise RuntimeError("saved continuation standardizers differ from frozen source")
 
     if not resume_existing:
         output_dir.mkdir(parents=True, exist_ok=False)

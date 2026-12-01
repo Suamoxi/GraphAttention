@@ -1142,3 +1142,25 @@ a candidate invariant, subject to the actual simulation's balance;
 forced global momentum and energy are not assumed fixed. Near-zero
 reference variation is reported in absolute units rather than dividing
 by a near-zero global mean or temporal variance.
+
+
+### M50-P/M51 mean-constrained and alternative-path experiments
+
+These are project hypotheses, not established sample-quality improvements.
+For physical integration weights w_i, define m(q)=sum_i w_i*q_i/sum_i w_i
+and Pq=q-m(q). For the qualified periodic HIT quotient w_i are uniform;
+unknown meshes must supply physical weights. M50-P compares changing only
+m(q) at the endpoint with a projected velocity P*v_theta+(m1-m0) on
+m(t)=(1-t)*m0+t*m1. Only mass is constant for this case; the other four
+global quantities are sampled jointly from the training population.
+
+M51-A learns a linear conditional Flow Matching transport between P*x0
+and P*x1 in the zero-mean subspace, supervised by target global momentum
+and total energy. At inference sample these four means jointly from the
+frozen train-only empirical prior, restore the fixed mass, and reconstruct
+x=P*x+m1. M51-B learns the independent Gaussian trigonometric path
+x_t=cos(pi*t/2)*x0+sin(pi*t/2)*x1 with its analytical time derivative as
+target. Both use the same frozen affine standardization and equal-sample
+MSE; projected output is part of the task in A. No incompressibility or
+fixed momentum/energy constraint. See M50_AMPLITUDE_DIAGNOSTICS.md for
+protocol, scope and qualifications.

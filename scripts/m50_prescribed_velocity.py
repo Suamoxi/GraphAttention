@@ -16,6 +16,7 @@ from omegaconf import OmegaConf
 
 from graph_attention.evaluation.spectra_3d import infer_cartesian_grid_3d
 from graph_attention.tasks import FlowMatchingTask
+from graph_attention.tasks.m51_flow_matching import MeanFluctuationFlowMatchingTask, TrigonometricFlowMatchingTask
 from graph_attention.tasks.flow_matching import _deterministic_sampling_source, _model_velocity
 from graph_attention.training.data_pipeline import (
     GraphTaskCollator, dataset_sample_ids, make_loader, task_batch_to_device,
@@ -94,8 +95,9 @@ def main():
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     model_class, policy = validate_checkpoint(checkpoint, source, args.epoch)
     task = instantiate(source.task)
-    if type(task) is not FlowMatchingTask or not task.physical_nondimensionalization:
-        raise ValueError("expected original linear Gaussian physically nondimensionalized M49 task")
+    variant = type(task) in (MeanFluctuationFlowMatchingTask,TrigonometricFlowMatchingTask)
+    if (type(task) is not FlowMatchingTask and not variant) or not task.physical_nondimensionalization:
+        raise ValueError("expected qualified physically nondimensionalized M49/M51 task")
     dataset = instantiate(source.data)
     lookup = {sid:i for i,sid in enumerate(dataset_sample_ids(dataset))}
     standardizers = _load_standardizers(run/"standardizers.pt")
@@ -159,13 +161,22 @@ def main():
                 target_v = x1 - x0
                 def unique(x):
                     return x.reshape(b,n,5).index_select(1,order_device).reshape(b,*grid.shape,5).cpu().numpy()
-                target = transform(unique(target_v), layout, scales)
+                target = transform(unique(target_v), layout, scales) if not variant else None
                 for step in OBSERVE:
                     t = step/STEPS
-                    xt = (1-t)*x0 + t*x1
-                    times = torch.full((b,), t, dtype=xt.dtype, device=device)
-                    velocity = _model_velocity(model,batch,xt,times,
-                                               time_embedding_scale=task.time_embedding_scale)
+                    times = torch.full((b,), t, dtype=x0.dtype, device=device)
+                    if variant:
+                        # The observed mean is a supervised diagnostic condition,
+                        # never used for validation population generation.
+                        from scripts.train_generative import _forward_model
+                        problem = task.prescribed_problem(batch,times,x0)
+                        xt = problem.inputs
+                        velocity = task.effective_velocity(_forward_model(model,problem),problem)
+                        target = transform(unique(problem.targets),layout,scales)
+                    else:
+                        xt = (1-t)*x0 + t*x1
+                        velocity = _model_velocity(model,batch,xt,times,
+                                                   time_embedding_scale=task.time_embedding_scale)
                     state = transform(unique(xt), layout, scales)
                     pred = transform(unique(velocity), layout, scales)
                     records[step].append(paired_diagnostics(state, pred, target, layout))
@@ -192,7 +203,10 @@ def main():
         state_space="standardized conservative fields",
         momentum_space="nondimensional momentum fluctuations, not physical velocity TKE",
         momentum_nyquist_convention="exclude all even-grid Nyquist planes; report excluded power",
-        path="independent sample-keyed native iid Gaussian to actual frozen target, linear",
+        path=task.training_summary_metadata()["path"],
+        task_summary=task.training_summary_metadata(),
+        mean_conditioning_note=("observed target global means are permitted only on prescribed diagnostic path"
+                               if type(task) is MeanFluctuationFlowMatchingTask else None),
         comparison="predicted and pair-target rates on same prescribed states; signed population errors",
         interpretation="velocity MSE contains irreducible pair-target noise; no ODE integration or test fields",
         populations=reports,

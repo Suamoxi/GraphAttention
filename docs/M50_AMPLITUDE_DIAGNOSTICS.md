@@ -283,3 +283,60 @@ root; override M51_GLOBAL_AUDIT with an equivalent qualified report. Output
 `m50/projection/job_<array_id>_<index>/comparison.json`. The two stochastic
 noise streams from M50-S are not used; the control and projected arms use
 the same initial iid Gaussian and differ only in mean handling.
+
+
+## M51-A and M51-B: independent controlled retraining
+
+Use the periodic M49 h128 L10 H4, batch 8 accumulation 2, seed 42, AdamW
+and frozen blocked split. Start from fresh model/optimizer state. The same
+exact M49 train-only standardizer artifact is loaded by SHA256 (not refit);
+all historical runner calls without this option are unchanged. Only the
+case and split path may be remapped from the old worktree to main after
+their content hashes match. New runs live under GraphAttention_runs/m51.
+
+A: x'=P x. Train the linear path between P*Gaussian and P*x_data and regress
+P*v_theta to P*(x_data-x_source). Supply four extra conditions (global
+momenta and energy), individually normalized by the joint FP64 TRAIN
+mean-table distribution expressed in frozen standardized coordinates.
+Density is not a varying condition, since mass is constant for this case.
+The model generates zero-mean fluctuations with the projected source and
+Heun solver, then restores one independently sampled joint training mean.
+There is no validation-target mean at inference; a missing explicit prior
+is rejected. The supervised prescribed-path audit intentionally uses the
+actual target's means as conditions when measuring conditional regression.
+Model conditioning dimensionality changes from 1 to 5; same seed/backbone
+does not guarantee identical initial shared weights.
+
+B: keep all five original fields, no mean projection or extra conditions,
+replace only path by cos(pi*t/2)*x0+sin(pi*t/2)*x1 and velocity by
+(pi/2)*[-sin(pi*t/2)*x0+cos(pi*t/2)*x1]. Independent Gaussian source,
+uniform t and equal-sample velocity MSE unchanged. No variance
+normalization beyond the frozen M49 scalers. The existing deterministic
+ODE sampler applies to both linear and trig velocities; the linear-path
+SDE score formula is deliberately rejected for both M51 variants.
+
+Initial target: 500 cumulative epochs, numbered checkpoints every 25.
+Evaluate E100/E250/E500, same 180 validation realizations and sample keys,
+Heun-50, native lift for diagnostics; per-snapshot PDFs, TKE components,
+spectra, zero means and admissibility. At E500 also evaluate prescribed-path
+velocity on train and validation in each variant's own path coordinates.
+Compare physical endpoint distributions to M49 and training references;
+do not compare raw velocity MSE across different targets as a quality rank.
+For A compare conditional transport on centered states, not full-field zero
+mode rates. No held-out test data. Extend promising runs to 1000 only after
+review.
+
+Launch on idle main:
+```bash
+bash scripts/slurm/m51_submit.sh projection
+# Inspect the M50-P archive before choosing to proceed:
+bash scripts/slurm/m51_submit.sh train
+```
+Each phase automatically submits a CPU collection job after terminal job
+states. Manual collection via `sbatch scripts/slurm/m51_collect.slurm`
+writes `/scratch/coop/theret/m50p_m51_analysis_*.zip` with expected/missing
+artifacts and logs, omitting tensor/checkpoint payloads. M51 training
+resumes explicitly via M51_MODE=resume M51_MAX_EPOCHS=<cumulative> and
+`sbatch --array=0 or 1 scripts/slurm/m51_train.slurm`. Immutable milestones
+can be evaluated by M51_EVAL_EPOCH=<epoch> and `sbatch --array=0 or 3
+scripts/slurm/m51_eval.slurm`. No changes to old experiment outputs.

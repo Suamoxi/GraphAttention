@@ -692,3 +692,21 @@ The empirical linear reference retains finite-population cross terms.
 Terminal allclose (rtol=atol=1e-4), maximum absolute and RMS differences
 are recorded; this is a diagnostic reproduction criterion, not a change
 to the existing sampling or GPU repeatability policy.
+
+
+### M50-P/M51
+
+Spatial mean accumulation uses FP64 (with explicit physical weights or
+qualified equal periodic node volumes); centered and reconstructed states
+remain FP32. Projection is applied at both Heun predictor and accepted
+state; tolerance is numerical rather than an assertion of exact FP64 mass
+after affine inverse/FP32 rounding. The fixed density mean and joint
+momentum/energy prior are established only for the frozen HIT case.
+The mean prior uses a separate sample-keyed seed (9173), independent of
+the Gaussian stream (5678). A full joint row is sampled with replacement.
+Trig coefficients are evaluated in the state dtype and explicitly set at
+t=1 to the exact endpoint, with analytic derivative. Both M51 tasks
+reject the linear-path SDE score formula. No clipping or amplitude
+rescaling is used. Physical metrics use the historical unique-node FFT
+conventions via lifting to the native mesh; rate audit uses the task's
+actual path and excludes even-grid Nyquist planes for momentum.

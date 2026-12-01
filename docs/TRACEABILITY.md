@@ -1921,3 +1921,17 @@ Status: implementation committed; full-repo/GH200 numerical and capacity qualifi
 - Numerical and software reference tests: test_m50_population_audit.py,
   test_m50_covariance_trajectory.py, test_m49_evaluation_checkpoint.py.
   No target-cluster validation or new training results claimed.
+
+
+### M50-P and M51 controlled transport experiments
+
+| Mechanism | Implementation | Reference validation | Evidence |
+|---|---|---|---|
+| Graphwise weighted mean projection and affine mean path | src/graph_attention/tasks/mean_projection.py; scripts/m50_projection.py | tests/unit/test_m50_projection.py | Pending target execution |
+| Train-only joint global prior, matched periodic metrics | scripts/m51_common.py | tests/unit/test_m50_projection.py; frozen native integral audit | Pending target execution |
+| Conditional projected linear FM and trig FM | src/graph_attention/tasks/m51_flow_matching.py | tests/unit/test_m51_flow_matching.py | Pending target execution |
+| Frozen scaler reuse, matched retraining and generation | scripts/train_m51.py; scripts/train_generative.py; scripts/evaluate_m51.py | hash/membership/shape guards and target launchers | Pending target execution |
+| Same-state rate comparison on variant paths | scripts/m50_prescribed_velocity.py | tests/unit/test_m50_prescribed_velocity.py | Pending M51 execution |
+
+Definitions, hypotheses and comparison protocol: docs/M50_AMPLITUDE_DIAGNOSTICS.md
+and docs/SCIENTIFIC_SPEC.md.
