@@ -50,9 +50,26 @@ def run(args):
         device = torch.device("cuda:0")
         origin, dataset, split, recipe, scalers = contract(args, variant=args.arm)
         source = dataset.source
+        partition_dir = getattr(args, "partition_dir", None)
+        partition_signature = None
         checkpoint = args.train_dir/f"epoch_{args.epoch:04d}.pt"
+        checkpoint_signature = origin["sha256"]
+        if partition_dir is not None:
+            if args.arm != "a3":
+                raise ValueError("M47.12 partition evaluation requires A3 topology")
+            from graph_attention.training.m47_10_resume import verified_content
+            partition_signature = json.loads((partition_dir/"partition_manifest.json").read_text())
+            manifest = verified_content(partition_signature)
+            if (manifest.get("protocol") != "m47_12_partition_v1"
+                    or manifest["parent_signature_sha256"] != origin["sha256"]
+                    or manifest["parent_checkpoint_sha256"] != file_sha256(args.train_dir/"epoch_0100.pt")
+                    or manifest["standardizers_sha256"] != file_sha256(args.train_dir/"standardizers.pt")
+                    or not 100 < args.epoch <= manifest["target_epoch"]):
+                raise RuntimeError("partition checkpoint parent/scaler contract mismatch")
+            checkpoint = partition_dir/f"epoch_{args.epoch:04d}.pt"
+            checkpoint_signature = partition_signature["sha256"]
         saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
-        if (saved["signature_sha256"] != origin["sha256"]
+        if (saved["signature_sha256"] != checkpoint_signature
                 or int(saved["epoch"]) != args.epoch-1 or len(saved["history"]) != args.epoch):
             raise RuntimeError("checkpoint does not match immutable requested milestone")
         ids = [sid for sid in split.validation_ids if dataset.case_by_sample_id[sid] == args.case]
@@ -102,6 +119,8 @@ def run(args):
         model = model.to(device=device, dtype=torch.float32).eval()
         metadata = {**status, "training_revision": origin["content"]["revision"],
                     "training_signature_sha256": origin["sha256"],
+                    "evaluated_checkpoint_signature_sha256": checkpoint_signature,
+                    "training_support": "partitioned" if partition_signature is not None else "full_mesh",
                     "checkpoint_execution_revision": saved.get("m47_10_execution_revision", origin["content"]["revision"]),
                     "checkpoint_sha256": file_sha256(checkpoint),
                     "checkpoint": str(checkpoint),
@@ -183,7 +202,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--arm", choices=("a1", "a2", "a3"), required=True)
     p.add_argument("--case", choices=CASES, required=True)
-    p.add_argument("--epoch", type=int, choices=(60, 100), required=True)
+    p.add_argument("--epoch", type=int, required=True)
+    p.add_argument("--partition-dir", type=Path, help="Explicit M47.12 partition run with its own signed manifest")
     p.add_argument("--train-dir", type=Path, required=True)
     p.add_argument("--output-dir", type=Path, required=True)
     p.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
@@ -193,7 +213,7 @@ def main():
     p.add_argument("--steps", type=int, default=50)
     p.add_argument("--store-fields", action="store_true")
     args = p.parse_args()
-    if args.samples < 1 or args.steps < 1:
+    if args.epoch < 1 or args.samples < 1 or args.steps < 1:
         p.error("positive sample and step counts required")
     run(args)
 

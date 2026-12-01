@@ -1,0 +1,360 @@
+"""M47.12-P: random periodic-core supervision, full-mesh validation.
+
+The frozen A3 training preparation and full iid Gaussian stream are retained.
+Only the large-graph forward/backward support and supervised nodes change.
+The complete halo is a Cartesian overapproximation of the receptive field.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import time
+import traceback
+
+import numpy as np
+import torch
+
+from graph_attention.data.multicase_split import balanced_case_interleave
+from graph_attention.evaluation.spectra_3d import infer_cartesian_grid_3d
+from graph_attention.geometry.cartesian_halo import partition_cartesian_edges
+from graph_attention.geometry.relative import periodic_length_from_mesh_metadata
+from graph_attention.training.m47_10_resume import digest, verified_content
+from scripts.benchmark_m47_11 import audit_tensors, compare_audit, memory, sync
+from scripts.benchmark_m47_12 import tensor_error
+from scripts.generative_checkpoint_io import _atomic_torch_save
+from scripts.m47_12_common import add_inputs, context, prepare
+from scripts.train_m43_b_multires import (_forward, _indices_by_case, atomic_json, evaluate,
+                                           file_sha256, load_training_checkpoint, revision)
+
+CORE = 32
+HALO = 15
+START = 100
+TARGET = 120
+PATCH_SEED = 47012
+PROTOCOL = "m47_12_partition_v1"
+
+
+def random_origin(side, epoch, sample_id):
+    raw = hashlib.blake2b(f"{PATCH_SEED}/{epoch}/{sample_id}".encode(),digest_size=24).digest()
+    return tuple(int.from_bytes(raw[i:i+8],"little") % side for i in (0,8,16))
+
+
+class PatchPlanner:
+    def __init__(self, device, core=CORE, halo=HALO):
+        self.core, self.halo, self.device = core, halo, device
+        self.width = width = core+2*halo
+        if core<1 or halo<1:
+            raise ValueError("positive core and halo required")
+        # Existing open Cartesian 1-hop and exact-2-hop builder, on the read box.
+        flat = np.arange(width**3,dtype=np.int64)
+        geom = partition_cartesian_edges(flat,side=width,lower=(0,0,0),upper=(width,)*3)
+        self.edges = torch.from_numpy(geom.local_edge_index).to(device)
+        self.dilated = torch.from_numpy(geom.dilated_edge_index).to(device)
+        self.local_core = torch.arange(width**3,device=device).reshape(width,width,width)[
+            halo:halo+core,halo:halo+core,halo:halo+core].contiguous().view(-1)
+        self.batch_index = torch.zeros(width**3,device=device,dtype=torch.long)
+        self.axis = torch.arange(width,device=device,dtype=torch.long)-halo
+        self.maps = {}
+
+    def native_map(self, mesh, side):
+        key = id(mesh)
+        if key not in self.maps:
+            grid = infer_cartesian_grid_3d(mesh.coords.detach().cpu().numpy(),periodic_endpoint_mode="none")
+            if tuple(grid.source_shape)!=(side,)*3 or tuple(grid.shape)!=(side,)*3:
+                raise RuntimeError("expected complete unique periodic Cartesian lattice")
+            linear = np.asarray(grid.linear_indices,dtype=np.int64).reshape(-1)
+            if len(linear)!=side**3 or len(np.unique(linear))!=side**3 or linear.min()!=0 or linear.max()!=side**3-1:
+                raise RuntimeError("nonbijective Cartesian-to-native order")
+            inv = np.empty(side**3,dtype=np.int64)
+            inv[linear] = np.arange(side**3,dtype=np.int64)
+            self.maps[key] = (mesh,side,torch.from_numpy(inv).to(self.device))
+        old, old_side, native = self.maps[key]
+        if old is not mesh or old_side != side:
+            raise RuntimeError("mesh identity changed")
+        return native
+
+    def ids(self, mesh, side, origin):
+        if self.width>=side:
+            raise ValueError("patch must be smaller than periodic parent in every dimension")
+        native = self.native_map(mesh,side)
+        a,b,c = [(self.axis+int(v)).remainder(side) for v in origin]
+        linear = ((a[:,None,None]*side+b[None,:,None])*side+c[None,None,:]).reshape(-1)
+        return native[linear]
+
+    def forward(self, model, problem, ids):
+        length = periodic_length_from_mesh_metadata(problem.source.mesh_metadata)
+        if length is None or problem.num_graphs!=1:
+            raise RuntimeError("partition requires one A3 periodic parent graph")
+        return model(problem.inputs[ids],coords=problem.coords[ids],
+                     edge_index=self.edges,attention_edge_indices={"dilated":self.dilated},
+                     conditioning=problem.conditioning,batch_index=self.batch_index,
+                     periodic_length=length,graph_sizes=(ids.numel(),))
+
+
+def core_loss(core_prediction, problem, global_core):
+    """Uniform random translated core gives an unbiased parent-node loss estimate.
+
+    If weights are present, use the *parent* weight sum and N/N_core rather
+    than a crop-dependent denominator. This retains equal-parent-sample weighting.
+    """
+    target = problem.targets[global_core]
+    if core_prediction.shape!=target.shape:
+        raise ValueError("core prediction/target shape mismatch")
+    node = (core_prediction.float()-target.float()).square().mean(dim=1)
+    weights = problem.node_weights
+    if weights is None:
+        return node.mean()
+    return (node*weights[global_core]).sum()/weights.sum()*(problem.inputs.shape[0]/global_core.numel())
+
+
+def check_architecture(model):
+    if (model.use_absolute_coordinate_embedding or model.dropout!=0.0
+            or len(model.blocks)!=10 or tuple(model.attention_hop_schedule)!=(1,2)
+            or not model.activation_checkpointing
+            or model.sparse_attention_backend!="torch_sparse_triton"):
+        raise RuntimeError("expected local dropout-free relative-only FP32 A3")
+    radius = sum(model.attention_hop_schedule[i%len(model.attention_hop_schedule)]
+                 for i in range(len(model.blocks)))
+    if radius>HALO:
+        raise RuntimeError("halo is smaller than the full receptive field")
+
+
+def clear_geometry(model):
+    model._torch_sparse_topology_cache.clear()
+    model._self_attention_edge_cache.clear()
+
+
+def parity_gate(model, problem, mesh, planner, device, sid):
+    """Compare same core loss/gradient at identical parameters and path point."""
+    # Core crosses each original periodic seam; no fake periodic patch edges.
+    ids = planner.ids(mesh,128,(120,124,126))
+    global_core = ids[planner.local_core]
+    model.train()
+    comparisons = {}
+    snapshots = {}
+    outputs = {}
+    for mode in ("full","patch"):
+        model.zero_grad(set_to_none=True)
+        clear_geometry(model)
+        torch.cuda.empty_cache()
+        sync()
+        torch.cuda.reset_peak_memory_stats(device)
+        begin = time.perf_counter()
+        if mode=="full":
+            full = _forward(model,problem)
+            pred = full[global_core]
+        else:
+            patch = planner.forward(model,problem,ids)
+            pred = patch[planner.local_core]
+        loss = core_loss(pred,problem,global_core)
+        sync()
+        forward_seconds = time.perf_counter()-begin
+        begin=time.perf_counter()
+        loss.backward()
+        sync()
+        comparisons[mode]={"loss":float(loss.detach().cpu()),"forward_seconds":forward_seconds,
+                           "backward_seconds":time.perf_counter()-begin,"memory":memory(device)}
+        snapshots[mode]=audit_tensors(model)
+        outputs[mode]=pred.detach().cpu().clone()
+        del loss,pred
+        if mode=="full":
+            del full
+        else:
+            del patch
+    a,b=outputs["full"],outputs["patch"]
+    abs_delta=float((a-b).abs().max())
+    output_rel=float((a-b).norm()/a.norm().clamp_min(1e-12))
+    agreement=compare_audit(snapshots["full"],snapshots["patch"])
+    errors=tensor_error(snapshots["full"],snapshots["patch"])
+    passed=(bool(torch.allclose(a,b,rtol=5e-4,atol=5e-5))
+            and agreement["gradients"]["violations"]==0
+            and errors["gradients"]["relative_l2"] is not None
+            and errors["gradients"]["relative_l2"]<=1e-3
+            and abs(comparisons["full"]["loss"]-comparisons["patch"]["loss"])
+                <=5e-5+5e-4*abs(comparisons["full"]["loss"]))
+    model.zero_grad(set_to_none=True)
+    clear_geometry(model)
+    torch.cuda.empty_cache()
+    return {"status":"passed" if passed else "failed","sample_id":sid,
+            "core_origin":[120,124,126],"core_nodes":CORE**3,"read_nodes":planner.width**3,
+            "parent_nodes":128**3,"output_max_abs":abs_delta,"output_relative_l2":output_rel,
+            "elementwise":agreement,"tensor_errors":errors,"modes":comparisons,
+            "warning":"Single same-core FP32 forward/backward gate; random-core training is not full-mesh training."}
+
+
+def train(args):
+    out=args.output_dir
+    out.mkdir(parents=True,exist_ok=args.resume)
+    report={"protocol":PROTOCOL,"status":"incomplete","revision":revision()}
+    def write_status():
+        atomic_json(out/"status.json",report)
+    write_status()
+    try:
+        (origin,ds,split,task,collator,scalers,model,optimizer,generator,history,device,index)=context(args,START)
+        check_architecture(model)
+        planner=PatchPlanner(device)
+        manifest_content={"protocol":PROTOCOL,"revision":revision(),
+                          "parent_signature_sha256":origin["sha256"],
+                          "parent_checkpoint_sha256":file_sha256(args.train_dir/"epoch_0100.pt"),
+                          "standardizers_sha256":file_sha256(args.train_dir/"standardizers.pt"),
+                          "target_epoch":args.target_epoch,"start_epoch":START,"core":CORE,"halo":HALO,
+                          "patch_seed":PATCH_SEED,"train_samples":len(split.train_ids),
+                          "validation_samples":len(split.validation_ids),"accumulation":6,
+                          "precision":"fp32","small_mesh_support":"full",
+                          "large_mesh_support":"uniform_translated_core_with_exact_dependency_halo",
+                          "source":"same full-parent iid Gaussian draw and time as A3; slice after preparation",
+                          "torch_version":str(torch.__version__)}
+        signature={"content":manifest_content,"sha256":digest(manifest_content)}
+        start=START
+        best=float("inf")
+        if args.resume:
+            stored=json.loads((out/"partition_manifest.json").read_text())
+            verified_content(stored)
+            if stored!=signature:
+                raise RuntimeError("partition continuation manifest changed")
+            saved=load_training_checkpoint(out/"last.pt",signature_sha256=signature["sha256"],
+                                           model=model,optimizer=optimizer,generator=generator)
+            history=list(saved["history"])
+            start=int(saved["epoch"])+1
+            best=float(saved["best_validation_velocity_mse"])
+            if not START<start<=args.target_epoch or len(history)!=start:
+                raise RuntimeError("invalid partition continuation epoch")
+            gate=json.loads((out/"parity.json").read_text())
+            if gate["status"]!="passed":
+                raise RuntimeError("partition qualification did not pass")
+            # Repair only a boundary checkpoint interrupted after last.pt.
+            for completed in range(START+10,start+1,10):
+                milestone=out/f"epoch_{completed:04d}.pt"
+                if not milestone.exists():
+                    if completed!=start:
+                        raise FileNotFoundError(milestone)
+                    _atomic_torch_save(saved,milestone)
+            del saved
+        else:
+            atomic_json(out/"partition_manifest.json",signature)
+            control=args.train_dir/f"epoch_{args.target_epoch:04d}.pt"
+            saved=torch.load(control,map_location="cpu",weights_only=True)
+            if saved["signature_sha256"]!=origin["sha256"] or int(saved["epoch"])+1!=args.target_epoch or len(saved["history"])!=args.target_epoch:
+                raise RuntimeError("full-mesh control milestone mismatch")
+            atomic_json(out/"full_mesh_control_history.json",{"checkpoint_sha256":file_sha256(control),
+                       "epochs":saved["history"][START:args.target_epoch]})
+            del saved
+            sid=next(s for s in split.train_ids if ds.case_by_sample_id[s]=="Re94/Ma0.2")
+            sample=ds[index[sid]]
+            problem=task.make_validation_problem(prepare(sample,collator,scalers,device))
+            gate=parity_gate(model,problem,sample.mesh,planner,device,sid)
+            atomic_json(out/"parity.json",gate)
+            del problem,sample
+            if gate["status"]!="passed":
+                raise RuntimeError("full-mesh/partition core gradient gate failed; no training")
+        if any(int(p.stem.split("_")[1])>start for p in out.glob("epoch_*.pt")):
+            raise RuntimeError("numbered checkpoint ahead of last.pt")
+        report.update(status="training",signature_sha256=signature["sha256"],completed_epochs=start,
+                      gpu=torch.cuda.get_device_name(device),
+                      gpu_total_gib=torch.cuda.get_device_properties(device).total_memory/2**30)
+        write_status()
+        selected=_indices_by_case(split.train_ids,ds)
+        validation_indices=tuple(index[s] for s in split.validation_ids)
+        for epoch in range(start,args.target_epoch):
+            started=time.perf_counter()
+            model.train()
+            torch.cuda.reset_peak_memory_stats(device)
+            order=balanced_case_interleave(selected,seed=42,epoch=epoch)
+            if len(order)!=240:
+                raise RuntimeError("expected 240 frozen training parents")
+            losses=[]
+            by_side={"64":[],"128":[]}
+            read_nodes=core_nodes=parent_nodes=0
+            for j in range(0,len(order),6):
+                step=order[j:j+6]
+                optimizer.zero_grad(set_to_none=True)
+                for i in step:
+                    t0=time.perf_counter()
+                    sample=ds[i]
+                    sid=ds.sample_ids[i]
+                    prepared=prepare(sample,collator,scalers,device)
+                    # Preserve the exact full-size RNG draw and time, then slice.
+                    problem=task.make_training_problem(prepared,generator=generator)
+                    n=problem.inputs.shape[0]
+                    if n==128**3:
+                        ids=planner.ids(sample.mesh,128,random_origin(128,epoch,sid))
+                        output=planner.forward(model,problem,ids)
+                        loss=core_loss(output[planner.local_core],problem,ids[planner.local_core])
+                        read_nodes+=ids.numel()
+                        core_nodes+=planner.local_core.numel()
+                        side="128"
+                        del ids,output
+                    elif n==64**3:
+                        loss=task.training_loss(_forward(model,problem),problem).loss_sum
+                        read_nodes+=n
+                        core_nodes+=n
+                        side="64"
+                    else:
+                        raise RuntimeError(f"unqualified parent size {n}")
+                    parent_nodes+=n
+                    scalar=float(loss.detach().cpu())
+                    if not 0<=scalar<float("inf"):
+                        raise FloatingPointError("invalid core training loss")
+                    loss.backward()
+                    sync()
+                    losses.append(scalar)
+                    by_side[side].append(time.perf_counter()-t0)
+                    del loss,problem,prepared,sample
+                for p in model.parameters():
+                    if p.grad is not None:
+                        p.grad.mul_(1.0/len(step))
+                optimizer.step()
+                sync()
+                if (j//6+1)%10==0:
+                    print(f"[M47.12-P] epoch={epoch+1} step={j//6+1}/40 loss={sum(losses)/len(losses):.6g}",flush=True)
+            train_seconds=time.perf_counter()-started
+            optimizer.zero_grad(set_to_none=True)
+            validation=evaluate(ds,validation_indices,model=model,task=task,standardizers=scalers,
+                                collator=collator,device=device)
+            row={"epoch":epoch,"train":{"mean":sum(losses)/len(losses),"samples":len(losses),
+                   "optimizer_steps":len(order)//6,"wall_seconds":train_seconds,
+                   "parent_nodes":parent_nodes,"processed_nodes":read_nodes,"supervised_nodes":core_nodes,
+                   "mean_seconds_per_sample_by_unique_side":{s:sum(v)/len(v) for s,v in by_side.items()}},
+                 "validation":validation,"epoch_wall_seconds":time.perf_counter()-started,
+                 "memory":memory(device)}
+            history.append(row)
+            best=min(best,validation["mean"])
+            checkpoint={"epoch":epoch,"model_class":type(model).__name__,
+                        "model_state_dict":model.state_dict(),"optimizer_state_dict":optimizer.state_dict(),
+                        "training_generator_state":generator.get_state(),"signature_sha256":signature["sha256"],
+                        "best_validation_velocity_mse":best,"history":history,
+                        "m47_10_execution_revision":revision(),"activation_checkpointing":True}
+            _atomic_torch_save(checkpoint,out/"last.pt")
+            if (epoch+1)%10==0:
+                milestone=out/f"epoch_{epoch+1:04d}.pt"
+                if milestone.exists():
+                    raise FileExistsError(milestone)
+                _atomic_torch_save(checkpoint,milestone)
+            atomic_json(out/"history.json",{"epochs":history[START:]})
+            report.update(completed_epochs=epoch+1,latest_full_mesh_validation_mse=validation["mean"])
+            write_status()
+            print(f"[M47.12-P] completed={epoch+1} full_validation={validation['mean']:.6g} wall={row['epoch_wall_seconds']:.1f}s",flush=True)
+        report.update(status="complete",completed_epochs=args.target_epoch)
+        write_status()
+        atomic_json(out/"summary.json",{**report,"epochs":history[START:],
+                    "warning":"One seed, same number of parent updates but fewer supervised nodes; full-mesh generation required."})
+    except Exception as exc:
+        report.update(status="failed",error=repr(exc),traceback=traceback.format_exc())
+        write_status()
+        raise
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    add_inputs(p)
+    p.add_argument("--output-dir",type=Path,required=True)
+    p.add_argument("--target-epoch",type=int,choices=(110,120),default=TARGET)
+    p.add_argument("--resume",action="store_true")
+    args=p.parse_args()
+    train(args)
+
+
+if __name__=="__main__":
+    main()
