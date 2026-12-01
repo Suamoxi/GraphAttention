@@ -247,3 +247,39 @@ trigonometric interpolation or explicit mean/fluctuation separation.
 Use `bash scripts/collect_m49_m50_analysis.sh` to collect JSON/CSV/configs,
 accounting, continuation reports, and logs without transferring weights
 or generated fields.
+
+
+## M50-P: isolate global-mean correction from learned nonzero-mode transport
+
+This inference-only diagnostic uses periodic E500 and E1000, the frozen
+chronological split, native unique nodes, 180 sample-keyed Gaussian sources,
+and deterministic Heun-50. Each job reruns a fresh control and projected
+integration. Terminal correction reuses the fresh control exactly, changing
+only its spatial means in standardized conservative coordinates. Compare the
+fresh control to the archived control (report parity, do not claim bitwise
+equality); the intervention comparisons use the same noise within each job.
+
+The qualified native FP64 integral audit supplies the joint empirical training
+mean distribution. Fix only mass (verified constant over training); sample the
+three momenta and total energy from one joint training row, independently
+with replacement per generated ID. The prior has a separate random stream
+and contains no validation/test values. This is a fixed-regime prior, not a
+general conservation law for arbitrary forcing and domains.
+
+With P the graphwise spatial centering projection, enforce
+mu(t)=(1-t)*mu0+t*mu1 by integrating P*v_theta+(mu1-mu0).
+Both Heun predictor and accepted state are projected to the requested mean
+to remove roundoff. No clipping, amplitude rescaling or incompressibility.
+Report all prescribed/achieved means, accepted-state residuals, within
+variance, physical admissibility, spectra and PDFs, plus terminal-correction
+and projected-integration energy distributions. Mean reductions accumulate
+in FP64; physical states remain FP32, so physical conservation is numerical,
+not bitwise FP64 exact. Only verified uniform periodic quotient nodes or
+explicit physical integration weights are accepted by the projector.
+
+Launch with `sbatch scripts/slurm/m50_projection.slurm` (0=E500, 1=E1000).
+Default audit is `m49/global_integrals/524717/audit.json` relative to the run
+root; override M51_GLOBAL_AUDIT with an equivalent qualified report. Output
+`m50/projection/job_<array_id>_<index>/comparison.json`. The two stochastic
+noise streams from M50-S are not used; the control and projected arms use
+the same initial iid Gaussian and differ only in mean handling.
