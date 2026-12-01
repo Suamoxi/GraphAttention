@@ -60,12 +60,26 @@ def run(args):
             from graph_attention.training.m47_10_resume import verified_content
             partition_signature = json.loads((partition_dir/"partition_manifest.json").read_text())
             manifest = verified_content(partition_signature)
-            if (manifest.get("protocol") != "m47_12_partition_v1"
-                    or manifest["parent_signature_sha256"] != origin["sha256"]
-                    or manifest["parent_checkpoint_sha256"] != file_sha256(args.train_dir/"epoch_0100.pt")
-                    or manifest["standardizers_sha256"] != file_sha256(args.train_dir/"standardizers.pt")
-                    or not 100 < args.epoch <= manifest["target_epoch"]):
-                raise RuntimeError("partition checkpoint parent/scaler contract mismatch")
+            protocol = manifest.get("protocol")
+            if protocol == "m47_12_partition_scratch_v2":
+                valid = (manifest["reference_signature_sha256"] == origin["sha256"]
+                         and manifest["start_epoch"] == 0 and manifest["target_epoch"] == 100
+                         and manifest["core"] == 64 and manifest["halo"] == 15
+                         and args.epoch in (50, 100)
+                         and manifest["reference_checkpoints"][str(args.epoch)]["checkpoint_sha256"]
+                             == file_sha256(args.train_dir/f"epoch_{args.epoch:04d}.pt"))
+                alignment = json.loads((partition_dir/f"rng_alignment_{args.epoch:04d}.json").read_text())
+                valid = (valid and alignment["matched"] is True
+                         and alignment["expected_full_mesh"] == alignment["actual_partition"]
+                         == manifest["reference_checkpoints"][str(args.epoch)]["training_rng_sha256"])
+            elif protocol == "m47_12_partition_v1":
+                valid = (manifest["parent_signature_sha256"] == origin["sha256"]
+                         and manifest["parent_checkpoint_sha256"] == file_sha256(args.train_dir/"epoch_0100.pt")
+                         and 100 < args.epoch <= manifest["target_epoch"])
+            else:
+                valid = False
+            if (not valid or manifest["standardizers_sha256"] != file_sha256(args.train_dir/"standardizers.pt")):
+                raise RuntimeError("partition checkpoint reference/scaler/RNG contract mismatch")
             checkpoint = partition_dir/f"epoch_{args.epoch:04d}.pt"
             checkpoint_signature = partition_signature["sha256"]
         saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
@@ -121,6 +135,7 @@ def run(args):
                     "training_signature_sha256": origin["sha256"],
                     "evaluated_checkpoint_signature_sha256": checkpoint_signature,
                     "training_support": "partitioned" if partition_signature is not None else "full_mesh",
+                    "partition_protocol": partition_signature["content"]["protocol"] if partition_signature is not None else None,
                     "checkpoint_execution_revision": saved.get("m47_10_execution_revision", origin["content"]["revision"]),
                     "checkpoint_sha256": file_sha256(checkpoint),
                     "checkpoint": str(checkpoint),

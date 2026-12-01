@@ -34,3 +34,9 @@ def test_weighted_core_estimator_preserves_full_parent_loss_in_expectation():
         losses.append(core_loss(pred[ids],q,ids))
     assert torch.allclose(torch.stack(losses).mean(),expected)
     assert random_origin(128,100,"sample")==random_origin(128,100,"sample")
+
+
+def test_scratch_campaign_contract():
+    from scripts.m47_12_partition import CORE, HALO, START, TARGET, STAGES
+    assert (CORE, HALO, CORE+2*HALO)==(64,15,94)
+    assert START==0 and TARGET==100 and STAGES==(50,100)

@@ -1164,3 +1164,23 @@ target. Both use the same frozen affine standardization and equal-sample
 MSE; projected output is part of the task in A. No incompressibility or
 fixed momentum/energy constraint. See M50_AMPLITUDE_DIAGNOSTICS.md for
 protocol, scope and qualifications.
+
+
+### M47.12-P — random periodic-core Flow Matching (project hypothesis)
+
+Use the qualified unique-node A3 periodic HIT graph, fixed train-only
+standardizers, existing conditional linear iid Gaussian FM task and
+unchanged relative-only 10-block DiNAT. For 128^3 parents choose a
+uniformly translated 64^3 core per parent/epoch. Its 15-cell dependency
+halo (94^3 read box) covers the sum of alternating one/two-hop radii;
+loss is computed on the core only. Minimum-image geometry uses the
+original period, not the crop width. For parent loss L = sum_i w_i e_i /
+sum_i w_i, estimate L by (N/N_core) sum_{i in core} w_i e_i / sum_i w_i;
+uniform translations give the original objective in expectation when
+halo-core predictions agree. Per-parent losses remain equally weighted.
+64^3 parents and all inference/validation use the full graph. One fresh
+seed-42 run to E100; no inherited trained weights, no test-set access,
+no projection/prior or sampler change. Fewer supervised nodes alter
+gradient variance; exact core parity is a numerical qualification, not
+evidence of statistical equivalence or successful covariance learning.
+See M47_12_PRECISION_AND_PARTITION_TRAINING.md.

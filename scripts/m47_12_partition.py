@@ -7,6 +7,7 @@ The complete halo is a Cartesian overapproximation of the receptive field.
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -28,12 +29,13 @@ from scripts.m47_12_common import add_inputs, context, prepare
 from scripts.train_m43_b_multires import (_forward, _indices_by_case, atomic_json, evaluate,
                                            file_sha256, load_training_checkpoint, revision)
 
-CORE = 32
+CORE = 64
 HALO = 15
-START = 100
-TARGET = 120
+START = 0
+TARGET = 100
+STAGES = (50, 100)
 PATCH_SEED = 47012
-PROTOCOL = "m47_12_partition_v1"
+PROTOCOL = "m47_12_partition_scratch_v2"
 
 
 def random_origin(side, epoch, sample_id):
@@ -184,6 +186,29 @@ def parity_gate(model, problem, mesh, planner, device, sid):
             "warning":"Single same-core FP32 forward/backward gate; random-core training is not full-mesh training."}
 
 
+def tensor_sha256(tensor):
+    return hashlib.sha256(tensor.detach().cpu().contiguous().numpy().tobytes()).hexdigest()
+
+
+def state_sha256(model):
+    h = hashlib.sha256()
+    for name, value in sorted(model.state_dict().items()):
+        h.update(name.encode())
+        h.update(str(value.dtype).encode())
+        h.update(str(tuple(value.shape)).encode())
+        h.update(value.detach().cpu().contiguous().numpy().tobytes())
+    return h.hexdigest()
+
+
+def control_checkpoint(path, origin, initialization, epoch):
+    saved = torch.load(path, map_location="cpu", weights_only=True)
+    if (saved["signature_sha256"] != origin["sha256"]
+            or int(saved["epoch"])+1 != epoch or len(saved["history"]) != epoch
+            or saved["initialization"] != initialization):
+        raise RuntimeError(f"full-mesh reference checkpoint or initialization mismatch: {path}")
+    return saved
+
+
 def train(args):
     out=args.output_dir
     out.mkdir(parents=True,exist_ok=args.resume)
@@ -192,20 +217,37 @@ def train(args):
         atomic_json(out/"status.json",report)
     write_status()
     try:
-        (origin,ds,split,task,collator,scalers,model,optimizer,generator,history,device,index)=context(args,START)
+        (origin,ds,split,task,collator,scalers,model,optimizer,generator,history,device,index,initialization)=context(args,START)
         check_architecture(model)
         planner=PatchPlanner(device)
+        # Reconstruct the original initialization, not the trained weights.
+        # E50/E100 checkpoints are read-only reference artifacts.
+        fresh_weights = state_sha256(model)
+        fresh_rng = tensor_sha256(generator.get_state())
+        references = {}
+        control_history = None
+        for epoch in STAGES:
+            path = args.train_dir/f"epoch_{epoch:04d}.pt"
+            saved = control_checkpoint(path, origin, initialization, epoch)
+            references[str(epoch)] = {"checkpoint_sha256":file_sha256(path),
+                                       "training_rng_sha256":tensor_sha256(saved["training_generator_state"])}
+            if epoch == TARGET:
+                control_history = saved["history"]
+            del saved
         manifest_content={"protocol":PROTOCOL,"revision":revision(),
-                          "parent_signature_sha256":origin["sha256"],
-                          "parent_checkpoint_sha256":file_sha256(args.train_dir/"epoch_0100.pt"),
+                          "reference_signature_sha256":origin["sha256"],
+                          "reference_checkpoints":references,
                           "standardizers_sha256":file_sha256(args.train_dir/"standardizers.pt"),
-                          "target_epoch":args.target_epoch,"start_epoch":START,"core":CORE,"halo":HALO,
+                          "target_epoch":TARGET,"start_epoch":START,"core":CORE,"halo":HALO,
+                          "initialization":initialization,"initial_weights_sha256":fresh_weights,
+                          "initial_training_rng_sha256":fresh_rng,"seed":42,"training_rng_seed":1042,
                           "patch_seed":PATCH_SEED,"train_samples":len(split.train_ids),
                           "validation_samples":len(split.validation_ids),"accumulation":6,
+                          "learning_rate":1e-4,"weight_decay":0.0,
                           "precision":"fp32","small_mesh_support":"full",
                           "large_mesh_support":"uniform_translated_core_with_exact_dependency_halo",
                           "source":"same full-parent iid Gaussian draw and time as A3; slice after preparation",
-                          "torch_version":str(torch.__version__)}
+                          "torch_version":str(torch.__version__),"cuda_version":torch.version.cuda}
         signature={"content":manifest_content,"sha256":digest(manifest_content)}
         start=START
         best=float("inf")
@@ -221,34 +263,46 @@ def train(args):
             best=float(saved["best_validation_velocity_mse"])
             if not START<start<=args.target_epoch or len(history)!=start:
                 raise RuntimeError("invalid partition continuation epoch")
+            if saved.get("initialization")!=initialization:
+                raise RuntimeError("partition checkpoint initialization changed")
             gate=json.loads((out/"parity.json").read_text())
             if gate["status"]!="passed":
                 raise RuntimeError("partition qualification did not pass")
-            # Repair only a boundary checkpoint interrupted after last.pt.
-            for completed in range(START+10,start+1,10):
+            for completed in range(10,start+1,10):
                 milestone=out/f"epoch_{completed:04d}.pt"
                 if not milestone.exists():
                     if completed!=start:
                         raise FileNotFoundError(milestone)
                     _atomic_torch_save(saved,milestone)
             del saved
+            if start in STAGES and tensor_sha256(generator.get_state())!=references[str(start)]["training_rng_sha256"]:
+                raise RuntimeError("partition training RNG differs from full-mesh reference at resume boundary")
         else:
             atomic_json(out/"partition_manifest.json",signature)
-            control=args.train_dir/f"epoch_{args.target_epoch:04d}.pt"
-            saved=torch.load(control,map_location="cpu",weights_only=True)
-            if saved["signature_sha256"]!=origin["sha256"] or int(saved["epoch"])+1!=args.target_epoch or len(saved["history"])!=args.target_epoch:
-                raise RuntimeError("full-mesh control milestone mismatch")
-            atomic_json(out/"full_mesh_control_history.json",{"checkpoint_sha256":file_sha256(control),
-                       "epochs":saved["history"][START:args.target_epoch]})
+            atomic_json(out/"full_mesh_reference_signature.json",origin)
+            atomic_json(out/"full_mesh_control_history.json",{"reference_checkpoints":references,
+                       "initialization":initialization,"epochs":control_history})
+            # Use an independent disposable copy for a nontrivial gradient
+            # gate. Never load trained weights into the actual scratch model.
+            gate_model=copy.deepcopy(model)
+            saved=control_checkpoint(args.train_dir/"epoch_0100.pt",origin,initialization,TARGET)
+            gate_model.load_state_dict(saved["model_state_dict"],strict=True)
             del saved
             sid=next(s for s in split.train_ids if ds.case_by_sample_id[s]=="Re94/Ma0.2")
             sample=ds[index[sid]]
             problem=task.make_validation_problem(prepare(sample,collator,scalers,device))
-            gate=parity_gate(model,problem,sample.mesh,planner,device,sid)
+            gate=parity_gate(gate_model,problem,sample.mesh,planner,device,sid)
+            del gate_model,problem,sample
+            torch.cuda.empty_cache()
+            gate.update(qualification_only_checkpoint_epoch=100,
+                        qualification_checkpoint_sha256=references["100"]["checkpoint_sha256"],
+                        scratch_initial_weights_unchanged=state_sha256(model)==fresh_weights,
+                        scratch_training_rng_unchanged=tensor_sha256(generator.get_state())==fresh_rng,
+                        scratch_optimizer_empty=not bool(optimizer.state))
             atomic_json(out/"parity.json",gate)
-            del problem,sample
-            if gate["status"]!="passed":
-                raise RuntimeError("full-mesh/partition core gradient gate failed; no training")
+            if gate["status"]!="passed" or not all(gate[k] for k in (
+                    "scratch_initial_weights_unchanged","scratch_training_rng_unchanged","scratch_optimizer_empty")):
+                raise RuntimeError("partition parity or scratch initialization gate failed; no training")
         if any(int(p.stem.split("_")[1])>start for p in out.glob("epoch_*.pt")):
             raise RuntimeError("numbered checkpoint ahead of last.pt")
         report.update(status="training",signature_sha256=signature["sha256"],completed_epochs=start,
@@ -325,20 +379,30 @@ def train(args):
                         "model_state_dict":model.state_dict(),"optimizer_state_dict":optimizer.state_dict(),
                         "training_generator_state":generator.get_state(),"signature_sha256":signature["sha256"],
                         "best_validation_velocity_mse":best,"history":history,
-                        "m47_10_execution_revision":revision(),"activation_checkpointing":True}
+                        "m47_10_execution_revision":revision(),"activation_checkpointing":True,
+                        "initialization":initialization}
             _atomic_torch_save(checkpoint,out/"last.pt")
             if (epoch+1)%10==0:
                 milestone=out/f"epoch_{epoch+1:04d}.pt"
                 if milestone.exists():
                     raise FileExistsError(milestone)
                 _atomic_torch_save(checkpoint,milestone)
-            atomic_json(out/"history.json",{"epochs":history[START:]})
+            atomic_json(out/"history.json",{"epochs":history})
+            if epoch+1 in STAGES:
+                expected=references[str(epoch+1)]["training_rng_sha256"]
+                actual=tensor_sha256(generator.get_state())
+                atomic_json(out/f"rng_alignment_{epoch+1:04d}.json",
+                            {"epoch":epoch+1,"expected_full_mesh":expected,"actual_partition":actual,
+                             "matched":actual==expected})
+                if actual!=expected:
+                    raise RuntimeError("partition/full-mesh training RNG streams differ")
             report.update(completed_epochs=epoch+1,latest_full_mesh_validation_mse=validation["mean"])
             write_status()
             print(f"[M47.12-P] completed={epoch+1} full_validation={validation['mean']:.6g} wall={row['epoch_wall_seconds']:.1f}s",flush=True)
-        report.update(status="complete",completed_epochs=args.target_epoch)
+        report.update(status="complete" if args.target_epoch==TARGET else "stage_complete",
+                      completed_epochs=args.target_epoch)
         write_status()
-        atomic_json(out/"summary.json",{**report,"epochs":history[START:],
+        atomic_json(out/"summary.json",{**report,"epochs":history,
                     "warning":"One seed, same number of parent updates but fewer supervised nodes; full-mesh generation required."})
     except Exception as exc:
         report.update(status="failed",error=repr(exc),traceback=traceback.format_exc())
@@ -350,7 +414,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     add_inputs(p)
     p.add_argument("--output-dir",type=Path,required=True)
-    p.add_argument("--target-epoch",type=int,choices=(110,120),default=TARGET)
+    p.add_argument("--target-epoch",type=int,choices=STAGES,required=True)
     p.add_argument("--resume",action="store_true")
     args=p.parse_args()
     train(args)

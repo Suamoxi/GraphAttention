@@ -154,7 +154,7 @@ def profile_operators(args):
         atomic_json(root/"report.json",report)
     write()
     try:
-        (_, ds, split, task, collator, scalers, model, _, _, _, device, index) = context(args,args.epoch)
+        (_, ds, split, task, collator, scalers, model, _, _, _, device, index, _) = context(args,args.epoch)
         model.train()
         for case in ("Re54/Ma0.2","Re94/Ma0.2"):
             sid = next(s for s in split.train_ids if ds.case_by_sample_id[s]==case)

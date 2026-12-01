@@ -24,6 +24,7 @@ def add_inputs(p):
 
 
 def context(args, epoch):
+    """epoch=0 creates fresh weights/Adam/RNG; positive epochs restore an A3 probe."""
     if not torch.cuda.is_available():
         raise RuntimeError("M47.12 requires CUDA")
     device = torch.device("cuda:0")
@@ -34,23 +35,28 @@ def context(args, epoch):
     collator = GraphTaskCollator(task, dataset.field_catalog,
                                 {"attention_edge_indices": {"dilated": "exact_two_hop"}})
     index = {sid: i for i, sid in enumerate(dataset.sample_ids)}
-    host = collator([dataset[index[split.train_ids[0]]]])
-    model, _ = instantiate_controlled_model(recipe, task.make_validation_problem(scalers.transform(host)), seed=42)
+    torch.manual_seed(42)
+    host = collator([dataset[index[split.validation_ids[0]]]])
+    model, initialization = instantiate_controlled_model(recipe, task.make_validation_problem(scalers.transform(host)), seed=42)
     del host
     model = model.to(device=device, dtype=torch.float32)
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-4, weight_decay=0.0)
     generator = torch.Generator(device=device).manual_seed(1042)
-    saved = load_training_checkpoint(args.train_dir/f"epoch_{epoch:04d}.pt",
-                                     signature_sha256=origin["sha256"],
-                                     model=model, optimizer=optimizer, generator=generator)
-    if int(saved["epoch"])+1 != epoch or len(saved["history"]) != epoch:
-        raise RuntimeError("wrong immutable starting checkpoint")
+    history = []
+    if epoch:
+        saved = load_training_checkpoint(args.train_dir/f"epoch_{epoch:04d}.pt",
+                                         signature_sha256=origin["sha256"],
+                                         model=model, optimizer=optimizer, generator=generator)
+        if int(saved["epoch"])+1 != epoch or len(saved["history"]) != epoch:
+            raise RuntimeError("wrong immutable starting checkpoint")
+        if saved["initialization"] != initialization:
+            raise RuntimeError("controlled initialization metadata differs from original A3")
+        history = saved["history"]
+        del saved
     if any(group["lr"] != 1e-4 or group["weight_decay"] != 0.0 for group in optimizer.param_groups):
-        raise RuntimeError("unexpected optimizer checkpoint settings")
-    history = saved["history"]
-    del saved
+        raise RuntimeError("unexpected optimizer settings")
     return (origin, dataset, split, task, collator, scalers.to(device=device, dtype=torch.float32),
-            model, optimizer, generator, history, device, index)
+            model, optimizer, generator, history, device, index, initialization)
 
 
 def prepare(sample, collator, scalers, device):

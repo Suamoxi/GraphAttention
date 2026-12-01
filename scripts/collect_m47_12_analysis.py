@@ -30,9 +30,12 @@ def compare_generation(directory):
                 continue
             result=json.loads(path.read_text())
             if (result.get("status"),result.get("arm"),result.get("case"),result.get("epoch"),
-                result.get("training_support")) != ("complete","a3",case,120,
+                result.get("training_support")) != ("complete","a3",case,100,
                                                   "full_mesh" if mode=="full" else "partitioned"):
                 failures.append({"case":case,"mode":mode,"status":"unexpected metadata"})
+                continue
+            if mode=="patch" and result.get("partition_protocol")!="m47_12_partition_scratch_v2":
+                failures.append({"case":case,"mode":mode,"status":"unexpected partition protocol"})
                 continue
             results[mode]=result
             rows.append({"training_support":mode,**read_row(result)})
@@ -62,28 +65,34 @@ def compare_generation(directory):
 
 
 def collect(root,runtime_id,train_id,eval_id,extra_jobs=()):
-    for job in (runtime_id,train_id,eval_id,*extra_jobs):
+    for job in (train_id,eval_id,*extra_jobs,*(() if runtime_id=="none" else (runtime_id,))):
         if not job.isascii() or not job.isdigit():
             raise ValueError("use numeric Slurm job IDs")
     runtime=root/"runtime"/f"job_{runtime_id}"
-    part=root/"partition"/f"job_{train_id}"
+    part=root/"partition_scratch"/f"job_{train_id}"
     ev=part/"evaluations"/f"job_{eval_id}"
-    requested={"runtime/summary.json":runtime/"summary.json",
-               "runtime/operator_profile/report.json":runtime/"operator_profile"/"report.json",
-               "runtime/profile.log":runtime/"profile.log"}
-    for mode in MODES:
-        requested[f"runtime/{mode}/report.json"]=runtime/mode/"report.json"
-        requested[f"runtime/{mode}.log"]=runtime/f"{mode}.log"
+    requested={}
+    if runtime_id!="none":
+        requested.update({"runtime/summary.json":runtime/"summary.json",
+                          "runtime/operator_profile/report.json":runtime/"operator_profile"/"report.json",
+                          "runtime/profile.log":runtime/"profile.log"})
+        for mode in MODES:
+            requested[f"runtime/{mode}/report.json"]=runtime/mode/"report.json"
+            requested[f"runtime/{mode}.log"]=runtime/f"{mode}.log"
     for name in ("partition_manifest.json","status.json","parity.json","history.json",
-                 "summary.json","full_mesh_control_history.json"):
+                 "summary.json","full_mesh_control_history.json","full_mesh_reference_signature.json",
+                 "rng_alignment_0050.json","rng_alignment_0100.json"):
         requested[f"partition/{name}"]=part/name
+    requested["submission.txt"]=root/"submissions"/f"job_{train_id}.txt"
     for mode in ("full","patch"):
         for case in CASES:
             label=case.replace("/","_")
             for name in ("result.json","status.json",*(f"replicate_{i:04d}.json" for i in range(4))):
                 requested[f"generation/{mode}/{label}/{name}"]=ev/mode/label/name
-    for job,prefix in ((runtime_id,"m47_12_runtime"),(train_id,"m47_12_partition"),
-                       *((j,"m47_12_partition") for j in extra_jobs)):
+    job_logs=[(train_id,"m47_12_partition"),*((j,"m47_12_partition") for j in extra_jobs)]
+    if runtime_id!="none":
+        job_logs.append((runtime_id,"m47_12_runtime"))
+    for job,prefix in job_logs:
         for ext in ("out","err"):
             name=f"{prefix}_{job}.{ext}"
             requested[f"slurm/{name}"]=RUNS/name

@@ -31,63 +31,76 @@ BF16 error thresholds are exploratory, not a long-training qualification.
 Profile one warmed actual 64^3 and one 128^3 sample, CPU and device
 operator timing, no giant trace; profiler times are not benchmark times.
 
-## M47.12-P: first controlled continuation
+## M47.12-P: from-scratch matched experiment (v2, replaces the continuation)
 
-E100 to E120, compare to the immutable full-mesh A3 E120 milestone.
-One random torus translation of a 32^3 core per 128^3 parent per epoch.
-15-cell halo (5 one-hop and 5 two-hop blocks), read cube 62^3; open patch
-edges using exact 1/2-hop Cartesian offsets, periodic original positions
-and original nondimensional period. Core and halo may cross original seam.
-64^3 parents remain full. No per-patch normalization, changed physical
-condition, artificial crop periodicity, or changed weights/RNG time path.
-The full physical batch is still read and prepared, with the original
-full-size Gaussian draw; only the model's large-graph computation and
-supervision are reduced. No claim of data-loader/host-memory optimization.
+The E100->E120 feasibility continuation could inherit covariance from
+full-mesh training. Instead train from initialization to E100 and use the
+existing A3 E100 full-mesh training as a historical matched reference.
+A3's recipe, initialization policy/seed 42, train-only scalers and split,
+AdamW lr=1e-4 wd=0, full-parent Gaussian/time RNG seed 1042, sample order,
+FP32 and all-block checkpointing stay fixed. No A3 checkpoint is loaded
+into the actual scratch model. E100 weights are used only in an independent
+disposable parity-gate model; record that fresh weights, empty optimizer
+and initial RNG remain unchanged. Exact historical initial tensor identity
+is not asserted because A3 did not save an E0 checkpoint.
 
-Relative-only nodewise-normalized, dropout-free local architecture permits
-an exact receptive-field halo. On the first real 128^3 case test full
-forward/core-only backward vs cropped forward/core-only backward at
-identical weights and path point, with wrap seams. Stop if strict FP32
-forward and gradient tolerances fail. CPU test verifies seam topology,
-native node permutations, weighted core estimator.
+One uniformly translated 64^3 core per 128^3 parent per epoch; 15-node
+halo gives 94^3 input nodes (830584, 39.6% of the parent). 64^3 parents
+remain full. Retain the original period and exact one-/two-hop open patch
+edges, including wrapped native positions; no artificial patch periodicity.
+No per-patch normalization. Existing full-parent preparation and noise draw
+are retained; no input-reading speedup is assumed. The local dropout-free
+relative-only architecture has theoretical dependency radius 15 hops.
+Test FP32 full/patch output and parameter-gradient agreement on a wrapped
+core at the trained qualification checkpoint, then train only if it passes.
+Uniform core loss is an unbiased estimate of full spatial loss; if physical
+weights exist, normalize by the parent weight sum and multiply by N/N_core.
+Six equal-parent losses per update, 240 parent samples, 40 updates/epoch;
+4000 updates at E100. Random crop selection has its own stateless seed,
+does not consume FM RNG. Check E50/E100 RNG state hashes against the original
+A3 checkpoints and preserve the signed run manifest, reference signature,
+control history, and independent run checkpoints. Compare full-mesh
+validation each epoch; do not touch the test population. Numerical agreement
+of RNG state alone is not proof of bitwise identity across hardware.
 
-Core loss is the uniform channel mean over the sampled core; if node
-weights are present multiply by N/N_core and normalize by parent weight
-sum, which is an unbiased estimator under uniform translated cores.
-Six equally weighted parent losses per update, 240 parent samples and
-40 updates per epoch, same seed/order and full-parent FM RNG draws.
-The frozen parent train/val split and standardizers are retained.
-20 extra epochs / 800 optimizer updates. Full-mesh deterministic
-validation every epoch, no test-set access. Checkpoint every 10 epochs.
-The new signed partition manifest binds parent checkpoint and scaler
-hashes; no modification to the original run_signature or original E120.
-No claim of equivalence to full training: substantially fewer supervised
-nodes, different gradient variance, one seed, inherited E100 weights.
-A fresh-from-scratch matched experiment is needed to test learning global
-covariance from initial weights. Same number of optimizer updates is not
-the same number of supervised nodes.
-
-Evaluate full E120 and patch E120 on the full periodic A3 graph using the
-original M47.10 matched Gaussian source keys, Heun-50, 4 realizations per
-case and 5 original validation references. Compare longitudinal energy,
+Two dependent 12-hour allocations target E50 then E100, with epoch-end
+last.pt and immutable every-10 checkpoints. Both full and partition E100
+are evaluated using the same execution revision and original M47.10
+canonical Gaussian keys, 50 Heun steps, four draws/case, five frozen
+validation references per case. Inference uses the entire periodic graph,
+not independent patch outputs or stitching. Compare longitudinal energy,
 cross-component cancellation, TKE, spectra, PDFs and admissibility.
-No patchwise inference or stitching. Raw generated fields remain on scratch.
+The historical control is matched by scientific recipe rather than same
+hardware/revision; time comparisons should report that limitation.
+One training seed and fewer supervised nodes at equal optimizer updates;
+a second seed and equal-wall-time/equal-supervised-node comparisons are
+future experiments if useful. No target execution validated.
 
-## Collection and recovery
+## Launch and collection
 
-Automatically generated ZIP in:
+From a clean execution copy of main, use
+    bash scripts/slurm/m47_12_submit.sh partition
+
+Use the default both argument only to additionally run the independent
+M47.12-R probe. The collector runs afterany on both training allocations,
+the matched evaluation array and optional runtime job. All outputs live on
+scratch. The scratch partition training directory is
+    /scratch/coop/theret/GraphAttention_runs/m47_12/partition_scratch/job_TRAIN_ID/
+
+The bundle is in
     /scratch/coop/theret/GraphAttention_runs/m47_12/analysis_bundles/
 
-Manual collection after the jobs terminate:
-    sbatch scripts/slurm/m47_12_collect.slurm RUNTIME_ID TRAIN_ID EVAL_ARRAY_ID
+Manual collection:
+    sbatch scripts/slurm/m47_12_collect.slurm none TRAIN_ID EVAL_ARRAY_ID --training-resume-jobs SECOND_JOB_ID
 
-Partial failures are included (missing list and diagnostics). If the
-partition run is interrupted after a saved epoch, use the same frozen
-execution copy:
-    sbatch scripts/slurm/m47_12_partition_train.slurm ORIGINAL_TRAIN_ID
+Use the actual runtime ID in place of none if included. Missing files and
+failed jobs are explicit, raw generated fields and checkpoints excluded.
+For a failed or timed-out stage, wait until the prior chain is terminal and
+use the same frozen source copy. Resume only after a saved epoch:
+    sbatch scripts/slurm/m47_12_partition_train.slurm 50 TRAIN_ID
+or
+    sbatch scripts/slurm/m47_12_partition_train.slurm 100 TRAIN_ID
 
-After successful resume, submit a fresh evaluation array with the same
-original training ID (dependency afterok on the resumed job if pending).
-Then pass the new evaluation ID and --training-resume-jobs RESUME_ID
-to the collector. Do not overwrite or delete original output directories.
-Target cluster tests and numerical/physical results are pending.
+Use E50 first if that milestone is absent; then schedule the E100 stage,
+evaluation and collector with dependencies. If there is no last.pt, submit
+a fresh run. Do not delete/overwrite old v1 run outputs or A3 artifacts.

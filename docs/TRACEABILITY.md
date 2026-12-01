@@ -1935,3 +1935,23 @@ Status: implementation committed; full-repo/GH200 numerical and capacity qualifi
 
 Definitions, hypotheses and comparison protocol: docs/M50_AMPLITUDE_DIAGNOSTICS.md
 and docs/SCIENTIFIC_SPEC.md.
+
+
+## M47.12 — precision and periodic-core training
+
+- M47.12-R: scripts/benchmark_m47_12.py reuses M47.11 disposable updates;
+  selective checkpointing and hybrid BF16 probes, operator profiling.
+  tests/unit/test_m47_12_runtime.py; no production numerical changes.
+- M47.12-P v2: scripts/m47_12_partition.py and m47_12_common.py; exact
+  wrapped 64^3 core/15-node halo geometry via existing Cartesian edge
+  builder, uniform core objective, fresh controlled initialization,
+  independent trained-weight FP32 parity gate, E50/E100 RNG alignment,
+  signed manifest and original full-mesh reference.
+- tests/unit/test_m47_12_partition.py verifies native permutation, wrapped
+  topology and weighted core estimator; real E100 gradient qualification
+  is mandatory before training. scripts/m47_10_evaluate.py uses the
+  full A3 graph and validates the partition signature/RNG/reference.
+- scripts/slurm/m47_12_submit.sh and collect_m47_12_analysis.py preserve
+  stage dependencies, matching inference and partial-failure bundles.
+  Protocol: docs/M47_12_PRECISION_AND_PARTITION_TRAINING.md.
+  Evidence: target execution and scientific outcome pending.
