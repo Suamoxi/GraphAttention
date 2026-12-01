@@ -1983,3 +1983,15 @@ and checkpoint identity, records paired differences, spectral energy
 ratios and partial failures. Output under evaluations/job_ID/eNNNN/a3;
 automatic compact analysis ZIP after any completion status.
 Tests in test_m47_10_collection.py; target execution pending.
+
+
+### M47.12-P parity gate v3
+
+Job 525975 failed before any epoch: exact topology and all checks except
+global gradient relative L2 passed, with 1.07822e-3/1.19471e-3 errors.
+V3 introduces independent production (2e-3 gradient L2, other v2 checks
+unchanged) and highest PyTorch matmul precision/TF32-disabled (original
+1e-3 gradient L2 and strict output allclose) tests on both cores. Require
+both modes and exact production math-mode restoration. Tests exercise
+failure and restoration; Grace execution pending. The 2e-3 budget is an
+explicit post-observation adjustment; no training procedure changed.

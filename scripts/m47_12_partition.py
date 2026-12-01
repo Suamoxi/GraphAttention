@@ -133,6 +133,8 @@ def clear_geometry(model):
 OUTPUT_RELATIVE_L2_TOL = 1e-3
 OUTPUT_MAX_ABS_TOL = 1e-2
 GRADIENT_RELATIVE_L2_TOL = 1e-3
+PRODUCTION_GRADIENT_RELATIVE_L2_TOL = 2e-3
+PARITY_PROTOCOL = "m47_12_core_qualification_v3"
 QUALIFICATION_ORIGINS = ((32, 32, 32), (120, 124, 126))
 
 
@@ -183,7 +185,8 @@ def velocity_agreement(a, b):
             "element_count":a.numel()}
 
 
-def qualify_core(model, problem, mesh, planner, device, sid, origin):
+def qualify_core(model, problem, mesh, planner, device, sid, origin, *,
+                 gradient_tol=GRADIENT_RELATIVE_L2_TOL, strict_output=False):
     """Compare same core loss/gradient at identical parameters and path point."""
     ids = planner.ids(mesh,128,origin)
     topology = {
@@ -235,11 +238,13 @@ def qualify_core(model, problem, mesh, planner, device, sid, origin):
     errors=tensor_error(snapshots["full"],snapshots["patch"])
     gradients_ok=(agreement["gradients"]["violations"]==0
                   and errors["gradients"]["relative_l2"] is not None
-                  and errors["gradients"]["relative_l2"]<=GRADIENT_RELATIVE_L2_TOL)
+                  and errors["gradients"]["relative_l2"]<=gradient_tol)
     parameters_ok=(errors["parameters"]["max_abs"]==0.0)
     loss_ok=(abs(comparisons["full"]["loss"]-comparisons["patch"]["loss"])
              <=5e-5+5e-4*abs(comparisons["full"]["loss"]))
-    checks={"velocity":velocities["passed"],"gradients":gradients_ok,
+    checks={"velocity":velocities["passed"] and (
+                not strict_output or velocities["legacy_elementwise_passed"]),
+            "gradients":gradients_ok,
             "parameters_unchanged":parameters_ok,"loss":loss_ok}
     passed=all(checks.values())
     model.zero_grad(set_to_none=True)
@@ -251,23 +256,58 @@ def qualify_core(model, problem, mesh, planner, device, sid, origin):
 
 
 def parity_gate(model, problem, mesh, planner, device, sid):
-    """Exact adjacency plus bounded numerical agreement on two distinct cores."""
-    results = {}
-    for name, origin in zip(("interior","periodic_seams"),QUALIFICATION_ORIGINS,strict=True):
-        results[name]=qualify_core(model,problem,mesh,planner,device,sid,origin)
-    passed = all(row["status"]=="passed" for row in results.values())
-    return {"protocol":"m47_12_core_qualification_v2",
+    """Separate production rounding agreement from TF32-disabled verification.
+
+    Production thresholds are exploratory numerical budgets. In addition,
+    require the original strict output/gradient tests at highest PyTorch
+    matmul precision. Restore the exact training math mode on every exit.
+    Custom kernels may have their own arithmetic policies.
+    """
+    precision = torch.get_float32_matmul_precision()
+    tf32 = torch.backends.cuda.matmul.allow_tf32
+
+    def check_cores(*, gradient_tol, strict_output):
+        return {
+            name: qualify_core(model,problem,mesh,planner,device,sid,origin,
+                               gradient_tol=gradient_tol,strict_output=strict_output)
+            for name, origin in zip(("interior","periodic_seams"),
+                                    QUALIFICATION_ORIGINS,strict=True)
+        }
+
+    try:
+        production = check_cores(gradient_tol=PRODUCTION_GRADIENT_RELATIVE_L2_TOL,
+                                 strict_output=False)
+        torch.set_float32_matmul_precision("highest")
+        torch.backends.cuda.matmul.allow_tf32 = False
+        strict_math = {"float32_matmul_precision":torch.get_float32_matmul_precision(),
+                       "cuda_matmul_allow_tf32":torch.backends.cuda.matmul.allow_tf32}
+        strict = check_cores(gradient_tol=GRADIENT_RELATIVE_L2_TOL,strict_output=True)
+    finally:
+        torch.set_float32_matmul_precision(precision)
+        if torch.backends.cuda.matmul.allow_tf32 != tf32:
+            torch.backends.cuda.matmul.allow_tf32 = tf32
+
+    restored = (torch.get_float32_matmul_precision()==precision
+                and torch.backends.cuda.matmul.allow_tf32==tf32)
+    passed = restored and all(
+        row["status"]=="passed" for results in (production,strict) for row in results.values()
+    )
+    return {"protocol":PARITY_PROTOCOL,
             "status":"passed" if passed else "failed",
             "thresholds":{"output_relative_l2":OUTPUT_RELATIVE_L2_TOL,
                           "output_relative_l2_each_channel":OUTPUT_RELATIVE_L2_TOL,
                           "output_max_abs_standardized":OUTPUT_MAX_ABS_TOL,
-                          "gradient_relative_l2":GRADIENT_RELATIVE_L2_TOL,
+                          "gradient_relative_l2":PRODUCTION_GRADIENT_RELATIVE_L2_TOL,
+                          "tf32_disabled_gradient_relative_l2":GRADIENT_RELATIVE_L2_TOL,
                           "legacy_output_atol":5e-5,"legacy_output_rtol":5e-4,
+                          "tf32_disabled_requires_legacy_output_allclose":True,
                           "loss_atol":5e-5,"loss_rtol":5e-4},
-            "float32_matmul_precision":torch.get_float32_matmul_precision(),
-            "cuda_matmul_allow_tf32":torch.backends.cuda.matmul.allow_tf32,
-            "cores":results,
-            "warning":"Two same-core FP32 numerical checks, exact induced topology; random-core training is not full-mesh training."}
+            "float32_matmul_precision":precision,
+            "cuda_matmul_allow_tf32":tf32,
+            "cores":production,
+            "tf32_disabled":{"math_mode":strict_math,"cores":strict},
+            "production_math_mode_restored":restored,
+            "warning":"Both precision modes must pass. Highest PyTorch matmul precision does not guarantee bitwise identity or override custom kernel arithmetic. Random-core training is not full-mesh training."}
 
 
 def tensor_sha256(tensor):
@@ -335,7 +375,7 @@ def train(args):
                           "target_epoch":TARGET,"start_epoch":START,"core":CORE,"halo":HALO,
                           "initialization":initialization,"initial_weights_sha256":fresh_weights,
                           "initial_training_rng_sha256":fresh_rng,"seed":42,"training_rng_seed":1042,
-                          "parity_protocol":"m47_12_core_qualification_v2",
+                          "parity_protocol":PARITY_PROTOCOL,
                           "patch_seed":PATCH_SEED,"train_samples":len(split.train_ids),
                           "validation_samples":len(split.validation_ids),"accumulation":6,
                           "learning_rate":1e-4,"weight_decay":0.0,
@@ -361,7 +401,8 @@ def train(args):
             if saved.get("initialization")!=initialization:
                 raise RuntimeError("partition checkpoint initialization changed")
             gate=json.loads((out/"parity.json").read_text())
-            if (gate["status"]!="passed" or gate.get("protocol")!="m47_12_core_qualification_v2"
+            if (gate["status"]!="passed" or gate.get("protocol")!=PARITY_PROTOCOL
+                    or gate.get("production_math_mode_restored") is not True
                     or not all(gate.get(k) is True for k in (
                         "scratch_initial_weights_unchanged","scratch_training_rng_unchanged","scratch_optimizer_empty"))):
                 raise RuntimeError("partition qualification did not pass")

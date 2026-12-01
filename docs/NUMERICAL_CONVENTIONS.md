@@ -725,3 +725,14 @@ relative L2 <= 1e-3), original loss tolerances (atol 5e-5, rtol 5e-4),
 and unchanged parameters. These are numerical gates, not guarantees of
 bitwise identity or statistical equivalence. Record FP32 matmul/TF32
 mode; no training precision change. Target validation pending.
+
+
+**V3 revision after job 525975:** Supersedes the v2 single-mode screen.
+Production (unchanged training math flags) retains all other bounds but
+uses gradient relative L2 <=2e-3. A separate highest-precision,
+TF32-disabled PyTorch verification must pass both core tests with the
+original <=1e-3 gradient L2 bound and the original elementwise output
+allclose. All checks and exact restoration of the production flags
+are required; no training precision change. The revised production
+threshold is a disclosed post-observation screening criterion, not
+evidence of equivalence. See the M47.12 protocol for observed failures.

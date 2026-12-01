@@ -88,3 +88,43 @@ def test_velocity_gate_bounds_aggregate_channel_and_local_error():
     candidate=ref.clone()
     candidate[0,0]=float("nan")
     assert not velocity_agreement(ref,candidate)["passed"]
+
+
+def test_dual_precision_qualification_requires_both_and_restores_math(monkeypatch):
+    import pytest
+    from scripts import m47_12_partition as module
+    precision = torch.get_float32_matmul_precision()
+    tf32 = torch.backends.cuda.matmul.allow_tf32
+    calls = []
+    fail_strict = False
+
+    def fake(*args, gradient_tol, strict_output):
+        calls.append((torch.get_float32_matmul_precision(),
+                      torch.backends.cuda.matmul.allow_tf32, gradient_tol, strict_output))
+        return {"status": "failed" if strict_output and fail_strict else "passed"}
+
+    try:
+        torch.set_float32_matmul_precision("high")
+        torch.backends.cuda.matmul.allow_tf32 = True
+        monkeypatch.setattr(module, "qualify_core", fake)
+        report = module.parity_gate(None,None,None,None,None,None)
+        assert report["status"] == "passed"
+        assert report["production_math_mode_restored"]
+        assert calls == [("high",True,2e-3,False)]*2 + [("highest",False,1e-3,True)]*2
+        fail_strict = True
+        assert module.parity_gate(None,None,None,None,None,None)["status"] == "failed"
+
+        def raise_strict(*args, gradient_tol, strict_output):
+            if strict_output:
+                raise RuntimeError("mock strict failure")
+            return {"status": "passed"}
+
+        monkeypatch.setattr(module, "qualify_core", raise_strict)
+        with pytest.raises(RuntimeError, match="mock strict failure"):
+            module.parity_gate(None,None,None,None,None,None)
+        assert torch.get_float32_matmul_precision() == "high"
+        assert torch.backends.cuda.matmul.allow_tf32
+    finally:
+        torch.set_float32_matmul_precision(precision)
+        if torch.backends.cuda.matmul.allow_tf32 != tf32:
+            torch.backends.cuda.matmul.allow_tf32 = tf32
