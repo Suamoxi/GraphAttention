@@ -1955,3 +1955,15 @@ and docs/SCIENTIFIC_SPEC.md.
   stage dependencies, matching inference and partial-failure bundles.
   Protocol: docs/M47_12_PRECISION_AND_PARTITION_TRAINING.md.
   Evidence: target execution and scientific outcome pending.
+
+
+### M47.12-P parity gate v2
+
+The uploaded job 525758 v1 parity report showed sub-0.1% relative
+output/gradient errors, with gradient/loss checks passed but pointwise
+velocity allclose failed. The new 64^3 scratch-run gate requires exact
+induced adjacency and bounded full-core/per-channel velocity, localized
+absolute error, gradient and loss parity on two crop origins.
+See scripts/m47_12_partition.py, tests/unit/test_m47_12_partition.py,
+docs/NUMERICAL_CONVENTIONS.md and the M47.12 protocol. Cause of old
+residual and real 64^3 result are pending; no model/task change.

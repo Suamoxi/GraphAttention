@@ -710,3 +710,18 @@ reject the linear-path SDE score formula. No clipping or amplitude
 rescaling is used. Physical metrics use the historical unique-node FFT
 conventions via lifting to the native mesh; rate audit uses the task's
 actual path and excludes even-grid Nyquist planes for momentum.
+
+
+### M47.12-P core numerical qualification (FP32)
+
+Require identical induced native one-/two-hop graph connectivity for a
+64^3 supervised core and its 15-node halo, including an interior crop
+and one crossing the three periodic seams. Compare standardized FM
+velocity globally and per channel (relative L2 <= 1e-3, reference RMS
+floor 1e-6) with max absolute error <=1e-2 in standardized velocity
+units. Retain the previous stricter elementwise output test for
+diagnosis. Require original gradient tolerances (atol 5e-4, rtol 5e-3,
+relative L2 <= 1e-3), original loss tolerances (atol 5e-5, rtol 5e-4),
+and unchanged parameters. These are numerical gates, not guarantees of
+bitwise identity or statistical equivalence. Record FP32 matmul/TF32
+mode; no training precision change. Target validation pending.

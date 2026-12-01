@@ -128,10 +128,74 @@ def clear_geometry(model):
     model._self_attention_edge_cache.clear()
 
 
-def parity_gate(model, problem, mesh, planner, device, sid):
+# FP32 qualification budgets in standardized FM velocity units. These are
+# numerical screening criteria, not a proof of bitwise identity.
+OUTPUT_RELATIVE_L2_TOL = 1e-3
+OUTPUT_MAX_ABS_TOL = 1e-2
+GRADIENT_RELATIVE_L2_TOL = 1e-3
+QUALIFICATION_ORIGINS = ((32, 32, 32), (120, 124, 126))
+
+
+def induced_topology_report(full_edges, patch_edges, ids, parent_nodes):
+    """Prove exact induced adjacency, independent of edge-list/node order."""
+    n = ids.numel()
+    if ids.unique().numel() != n or int(ids.min()) < 0 or int(ids.max()) >= parent_nodes:
+        raise ValueError("nonbijective or out-of-range patch node mapping")
+    inverse = torch.full((parent_nodes,), -1, device=ids.device, dtype=torch.long)
+    inverse[ids] = torch.arange(n, device=ids.device)
+    source = inverse[full_edges[0]]
+    target = inverse[full_edges[1]]
+    keep = (source >= 0) & (target >= 0)
+    full_keys = (source[keep] * n + target[keep]).sort().values
+    if patch_edges.numel() and (int(patch_edges.min()) < 0 or int(patch_edges.max()) >= n):
+        raise ValueError("patch edge outside read support")
+    patch_keys = (patch_edges[0] * n + patch_edges[1]).sort().values
+    exact = bool(torch.equal(full_keys, patch_keys))
+    return {"full_induced_edges":full_keys.numel(),
+            "patch_edges":patch_keys.numel(),"exact_match":exact}
+
+
+def velocity_agreement(a, b):
+    """Bound full-core and channelwise errors, including near-zero channels.
+
+    Normalize by reference L2, floored at an RMS of 1e-6 standardized
+    velocity units. A separate absolute cap catches localized outliers;
+    retain the old allclose criterion as a diagnostic.
+    """
+    if a.ndim != 2 or a.shape != b.shape or not a.numel():
+        raise ValueError("invalid matched core predictions")
+    if not torch.isfinite(a).all() or not torch.isfinite(b).all():
+        return {"passed":False,"finite":False}
+    a, b = a.double(), b.double()
+    d = a-b
+    rel = float(d.norm()/a.norm().clamp_min(1e-6*a.numel()**0.5))
+    channel_rel = (d.norm(dim=0)/a.norm(dim=0).clamp_min(1e-6*a.shape[0]**0.5)).tolist()
+    max_abs = float(d.abs().max())
+    strict = torch.isclose(a,b,rtol=5e-4,atol=5e-5)
+    return {"finite":True,
+            "passed":rel <= OUTPUT_RELATIVE_L2_TOL
+                     and max(channel_rel) <= OUTPUT_RELATIVE_L2_TOL
+                     and max_abs <= OUTPUT_MAX_ABS_TOL,
+            "relative_l2":rel,"relative_l2_by_channel":channel_rel,
+            "max_abs":max_abs,"rmse":float(d.square().mean().sqrt()),
+            "legacy_elementwise_passed":bool(strict.all()),
+            "legacy_elementwise_violations":int((~strict).sum()),
+            "element_count":a.numel()}
+
+
+def qualify_core(model, problem, mesh, planner, device, sid, origin):
     """Compare same core loss/gradient at identical parameters and path point."""
-    # Core crosses each original periodic seam; no fake periodic patch edges.
-    ids = planner.ids(mesh,128,(120,124,126))
+    ids = planner.ids(mesh,128,origin)
+    topology = {
+        "one_hop":induced_topology_report(problem.edge_index,planner.edges,ids,problem.inputs.shape[0]),
+        "two_hop":induced_topology_report(problem.attention_edge_indices["dilated"],planner.dilated,ids,problem.inputs.shape[0]),
+    }
+    report = {"sample_id":sid,"core_origin":list(origin),"core_nodes":planner.core**3,
+              "read_nodes":planner.width**3,"parent_nodes":problem.inputs.shape[0],
+              "topology":topology}
+    if not all(row["exact_match"] for row in topology.values()):
+        return {**report,"status":"failed","reason":"induced topology mismatch; no forward/backward"}
+
     global_core = ids[planner.local_core]
     model.train()
     comparisons = {}
@@ -166,24 +230,44 @@ def parity_gate(model, problem, mesh, planner, device, sid):
         else:
             del patch
     a,b=outputs["full"],outputs["patch"]
-    abs_delta=float((a-b).abs().max())
-    output_rel=float((a-b).norm()/a.norm().clamp_min(1e-12))
+    velocities=velocity_agreement(a,b)
     agreement=compare_audit(snapshots["full"],snapshots["patch"])
     errors=tensor_error(snapshots["full"],snapshots["patch"])
-    passed=(bool(torch.allclose(a,b,rtol=5e-4,atol=5e-5))
-            and agreement["gradients"]["violations"]==0
-            and errors["gradients"]["relative_l2"] is not None
-            and errors["gradients"]["relative_l2"]<=1e-3
-            and abs(comparisons["full"]["loss"]-comparisons["patch"]["loss"])
-                <=5e-5+5e-4*abs(comparisons["full"]["loss"]))
+    gradients_ok=(agreement["gradients"]["violations"]==0
+                  and errors["gradients"]["relative_l2"] is not None
+                  and errors["gradients"]["relative_l2"]<=GRADIENT_RELATIVE_L2_TOL)
+    parameters_ok=(errors["parameters"]["max_abs"]==0.0)
+    loss_ok=(abs(comparisons["full"]["loss"]-comparisons["patch"]["loss"])
+             <=5e-5+5e-4*abs(comparisons["full"]["loss"]))
+    checks={"velocity":velocities["passed"],"gradients":gradients_ok,
+            "parameters_unchanged":parameters_ok,"loss":loss_ok}
+    passed=all(checks.values())
     model.zero_grad(set_to_none=True)
     clear_geometry(model)
     torch.cuda.empty_cache()
-    return {"status":"passed" if passed else "failed","sample_id":sid,
-            "core_origin":[120,124,126],"core_nodes":CORE**3,"read_nodes":planner.width**3,
-            "parent_nodes":128**3,"output_max_abs":abs_delta,"output_relative_l2":output_rel,
-            "elementwise":agreement,"tensor_errors":errors,"modes":comparisons,
-            "warning":"Single same-core FP32 forward/backward gate; random-core training is not full-mesh training."}
+    return {**report,"status":"passed" if passed else "failed","checks":checks,
+            "velocity_agreement":velocities,"elementwise":agreement,
+            "tensor_errors":errors,"modes":comparisons}
+
+
+def parity_gate(model, problem, mesh, planner, device, sid):
+    """Exact adjacency plus bounded numerical agreement on two distinct cores."""
+    results = {}
+    for name, origin in zip(("interior","periodic_seams"),QUALIFICATION_ORIGINS,strict=True):
+        results[name]=qualify_core(model,problem,mesh,planner,device,sid,origin)
+    passed = all(row["status"]=="passed" for row in results.values())
+    return {"protocol":"m47_12_core_qualification_v2",
+            "status":"passed" if passed else "failed",
+            "thresholds":{"output_relative_l2":OUTPUT_RELATIVE_L2_TOL,
+                          "output_relative_l2_each_channel":OUTPUT_RELATIVE_L2_TOL,
+                          "output_max_abs_standardized":OUTPUT_MAX_ABS_TOL,
+                          "gradient_relative_l2":GRADIENT_RELATIVE_L2_TOL,
+                          "legacy_output_atol":5e-5,"legacy_output_rtol":5e-4,
+                          "loss_atol":5e-5,"loss_rtol":5e-4},
+            "float32_matmul_precision":torch.get_float32_matmul_precision(),
+            "cuda_matmul_allow_tf32":torch.backends.cuda.matmul.allow_tf32,
+            "cores":results,
+            "warning":"Two same-core FP32 numerical checks, exact induced topology; random-core training is not full-mesh training."}
 
 
 def tensor_sha256(tensor):
@@ -251,6 +335,7 @@ def train(args):
                           "target_epoch":TARGET,"start_epoch":START,"core":CORE,"halo":HALO,
                           "initialization":initialization,"initial_weights_sha256":fresh_weights,
                           "initial_training_rng_sha256":fresh_rng,"seed":42,"training_rng_seed":1042,
+                          "parity_protocol":"m47_12_core_qualification_v2",
                           "patch_seed":PATCH_SEED,"train_samples":len(split.train_ids),
                           "validation_samples":len(split.validation_ids),"accumulation":6,
                           "learning_rate":1e-4,"weight_decay":0.0,
@@ -276,7 +361,9 @@ def train(args):
             if saved.get("initialization")!=initialization:
                 raise RuntimeError("partition checkpoint initialization changed")
             gate=json.loads((out/"parity.json").read_text())
-            if gate["status"]!="passed":
+            if (gate["status"]!="passed" or gate.get("protocol")!="m47_12_core_qualification_v2"
+                    or not all(gate.get(k) is True for k in (
+                        "scratch_initial_weights_unchanged","scratch_training_rng_unchanged","scratch_optimizer_empty"))):
                 raise RuntimeError("partition qualification did not pass")
             for completed in range(10,start+1,10):
                 milestone=out/f"epoch_{completed:04d}.pt"

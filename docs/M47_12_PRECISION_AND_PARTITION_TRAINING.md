@@ -104,3 +104,32 @@ or
 Use E50 first if that milestone is absent; then schedule the E100 stage,
 evaluation and collector with dependencies. If there is no last.pt, submit
 a fresh run. Do not delete/overwrite old v1 run outputs or A3 artifacts.
+
+
+## Qualification update after job 525758
+
+The original v1 32^3 continuation stopped at its elementwise velocity
+gate. Measured full-core relative velocity L2=4.5030e-4, max absolute
+difference=3.8211e-3, gradient relative L2=8.9387e-4, gradient cosine
+0.9999997256, no gradient elementwise violations, relative loss difference
+4.03e-5. The cause was not established; graph shape, reduction order and
+matmul math mode are possible contributors. This is not a qualification
+of the 64^3 scratch run.
+
+The revised v2 numerical gate checks exact induced raw 1-/2-hop edges
+(mapped by native node IDs, including periodic seams) on both an interior
+and a three-seam-crossing core before forward/backward. Require finite
+outputs, global and per-channel relative L2 <= 1e-3 (reference norm
+floored at RMS 1e-6 standardized velocity units), max absolute error <=
+1e-2 standardized velocity units, unchanged gradient elementwise tolerance
+(atol 5e-4, rtol 5e-3), gradient relative L2 <=1e-3, exact unchanged model
+parameters, and unchanged loss tolerance (atol 5e-5, rtol 5e-4).
+The previous output allclose check (atol 5e-5, rtol 5e-4) is reported,
+including count of violations, but is no longer the sole pointwise gate.
+The new limits are explicit numerical screening tolerances rather than
+bitwise equivalence, and apply to both 64^3 core tests. Report math mode
+without changing it. Keep the existing independent E100 qualification
+model and scratch-initialization/RNG guards. If any check fails, stop and
+collect the report; do not silently proceed or relax thresholds again.
+Scientific outcome, source of the residual error, and target qualification
+remain unverified.

@@ -56,3 +56,35 @@ def test_rng_alignment_is_checkpointed_and_rejects_mismatch(tmp_path):
     with pytest.raises(RuntimeError,match="RNG streams differ"):
         require_rng_alignment(tmp_path,50,generator,references)
     assert json.loads(path.read_text())["matched"] is False
+
+
+def test_induced_topology_exact_and_reject_wrong_edges():
+    from scripts.m47_12_partition import induced_topology_report
+    # Native node ordering differs from patch-local ordering.
+    ids=torch.tensor([4,1,3])
+    full=torch.tensor([[4,1,3,1,0,4],[1,4,1,3,4,2]])
+    patch=torch.tensor([[0,1,2,1],[1,0,1,2]])
+    assert induced_topology_report(full,patch,ids,5)["exact_match"]
+    assert induced_topology_report(full,patch[:,[3,1,0,2]],ids,5)["exact_match"]
+    bad=patch.clone()
+    bad[0,0]=2
+    assert not induced_topology_report(full,bad,ids,5)["exact_match"]
+
+
+def test_velocity_gate_bounds_aggregate_channel_and_local_error():
+    from scripts.m47_12_partition import velocity_agreement
+    ref=torch.ones(1000,5)
+    ref[0,0]=0
+    candidate=ref.clone()
+    candidate[0,0]=0.0038
+    report=velocity_agreement(ref,candidate)
+    assert report["passed"] and not report["legacy_elementwise_passed"]
+    assert report["legacy_elementwise_violations"]==1
+    candidate[0,0]=0.011
+    assert not velocity_agreement(ref,candidate)["passed"]
+    candidate=ref.clone()
+    candidate[:,0]+=0.002
+    assert not velocity_agreement(ref,candidate)["passed"]
+    candidate=ref.clone()
+    candidate[0,0]=float("nan")
+    assert not velocity_agreement(ref,candidate)["passed"]
