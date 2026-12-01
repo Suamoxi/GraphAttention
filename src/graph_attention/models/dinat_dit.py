@@ -204,6 +204,13 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
             tuple[torch.Tensor, int | None, _TorchSparseTopology],
         ] = {}
 
+        self.modernization = {}
+        self.configure_modernization(
+            qk_norm=qk_norm, rope_fraction=rope_fraction,
+            positional_wavelengths=positional_wavelengths,
+            relative_bias_mode=relative_bias_mode, ffn_type=ffn_type,
+        )
+
     def set_block_memory_observer(
         self, observer: Callable[[int], None] | None,
     ) -> None:
@@ -211,13 +218,6 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
         if observer is not None and not callable(observer):
             raise TypeError("block memory observer must be callable or None")
         self._block_memory_observer = observer
-
-        self.modernization = {}
-        self.configure_modernization(
-            qk_norm=qk_norm, rope_fraction=rope_fraction,
-            positional_wavelengths=positional_wavelengths,
-            relative_bias_mode=relative_bias_mode, ffn_type=ffn_type,
-        )
 
     def configure_modernization(
         self, *, qk_norm=False, rope_fraction=0.0,
