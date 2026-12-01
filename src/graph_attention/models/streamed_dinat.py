@@ -73,6 +73,7 @@ def build_streamed_dinat_plan(
     """
     if not isinstance(model, AlternatingDilatedGeometricDiT):
         raise TypeError("M41.3 requires AlternatingDilatedGeometricDiT")
+    model.require_legacy_partition_execution()
     if model.attention_hop_schedule != (1, 2):
         raise ValueError("partitioned execution supports only the historical (1,2) hop schedule")
     if model.sparse_attention_backend != "torch_sparse":
@@ -275,6 +276,7 @@ def forward_streamed_dinat(
     """
     if not isinstance(model, AlternatingDilatedGeometricDiT):
         raise TypeError("M41.3 requires AlternatingDilatedGeometricDiT")
+    model.require_legacy_partition_execution()
     if model.attention_hop_schedule != (1, 2):
         raise ValueError("partitioned execution supports only the historical (1,2) hop schedule")
     if model.training:

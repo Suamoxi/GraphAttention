@@ -254,6 +254,8 @@ class SparseMultiheadAttention(nn.Module):
         *,
         score_bias: torch.Tensor | None = None,
         sparse_adj: object | None = None,
+        coords: torch.Tensor | None = None,
+        periodic_length: float | None = None,
     ) -> torch.Tensor:
         num_nodes = inputs.shape[0]
         _validate_score_bias(
@@ -269,6 +271,7 @@ class SparseMultiheadAttention(nn.Module):
             self.head_dim,
         )
         query, key, value = qkv.unbind(dim=1)
+        query, key = self._transform_query_key(query, key, coords, periodic_length)
 
         if edge_index.shape[1] == 0:
             zero_message = query.reshape(num_nodes, self.hidden_dim) * 0.0
@@ -355,6 +358,10 @@ class SparseMultiheadAttention(nn.Module):
         aggregated.index_add_(0, target, messages)
 
         return self.out_proj(aggregated.reshape(num_nodes, self.hidden_dim))
+
+    def _transform_query_key(self, query, key, coords, periodic_length):
+        """Nodewise hook before all sparse backend dispatches."""
+        return query, key
 
     def _forward_torch_sparse_validated(
         self,

@@ -1,0 +1,134 @@
+"""Qualification tests for relative-only DiNAT modernization."""
+from types import SimpleNamespace
+
+import pytest
+import torch
+from omegaconf import OmegaConf
+
+from graph_attention.models.dinat_dit import AlternatingDilatedGeometricDiT
+from graph_attention.models.dinat_modern import ContinuousRoPE, HeadRMSNorm
+from graph_attention.training.model_factory import instantiate_controlled_model
+
+
+def _options():
+    return dict(qk_norm=True, rope_fraction=.5, relative_bias_mode="fourier",
+                ffn_type="swiglu", positional_wavelengths=(.1,.3,1.))
+
+
+def _model(backend="scatter", **kwargs):
+    return AlternatingDilatedGeometricDiT(
+        in_channels=5, out_channels=5, hidden_dim=24, num_heads=3,
+        num_layers=2, spatial_dim=3, mlp_ratio=2, conditioning_channels=1,
+        condition_embed_dim=16, use_absolute_coordinate_embedding=False,
+        attention_hop_schedule=(1,), sparse_attention_backend=backend, **kwargs,
+    )
+
+
+def _case():
+    coords = torch.tensor([[.02,.1,.2],[.98,.1,.2],[.1,.4,.3],[.3,.6,.7]])
+    edges = torch.tensor([[0,1,1,2,2,3,3,0],[1,0,2,1,3,2,0,3]])
+    return torch.randn(4,5), dict(coords=coords, edge_index=edges,
+                                 conditioning=torch.tensor([[.4]]), periodic_length=1.)
+
+
+def _nontrivial(model):
+    # Avoid passing symmetry tests on identically zero DiT outputs.
+    with torch.no_grad():
+        for block in model.blocks:
+            block.adaLN_modulation[-1].bias.fill_(.25)
+        model.final_layer.projection.weight.normal_(std=.2)
+
+
+def test_rotary_scores_and_periodic_wrap():
+    rope = ContinuousRoPE(3,8,3,.5,(.1,.3,1.))
+    q, k = torch.randn(4,3,8), torch.randn(4,3,8)
+    _, kwargs = _case()
+    coords = kwargs["coords"]
+    def scores(c, length):
+        qr, kr = rope(q,k,c,length)
+        return torch.einsum("ihd,jhd->ijh",qr,kr)
+    torch.testing.assert_close(scores(coords,None),scores(coords+.25,None),
+                               atol=4e-5,rtol=4e-5)
+    wraps = torch.tensor([[1.,0.,0.],[0.,-1.,0.],[0.,0.,2.],[1.,1.,-1.]])
+    torch.testing.assert_close(scores(coords,1.),scores(coords+wraps,1.),
+                               atol=4e-5,rtol=4e-5)
+    qr, kr = rope(q,k,coords)
+    torch.testing.assert_close(qr.norm(dim=-1),q.norm(dim=-1))
+    torch.testing.assert_close(kr[...,4:],k[...,4:])
+
+
+def test_head_rms_norm():
+    x = torch.randn(4,3,8)
+    torch.testing.assert_close(HeadRMSNorm(3,8)(x).square().mean(-1),
+                               torch.ones(4,3),atol=1e-5,rtol=1e-5)
+
+
+def test_model_symmetry_and_gradients():
+    torch.manual_seed(9)
+    model = _model(**_options())
+    _nontrivial(model)
+    x, kw = _case()
+    y = model(x,**kw)
+    assert y.abs().max() > 0
+    shift = torch.tensor([.13,.37,.22])
+    torch.testing.assert_close(y,model(x,**dict(kw,coords=(kw["coords"]+shift)%1.)),
+                               atol=3e-5,rtol=3e-5)
+    order = torch.tensor([2,0,3,1])
+    yp = model(x[order],**dict(kw,coords=kw["coords"][order],
+                             edge_index=order.argsort()[kw["edge_index"]]))
+    torch.testing.assert_close(y[order],yp,atol=3e-5,rtol=3e-5)
+    y.square().mean().backward()
+    for block in model.blocks:
+        for param in (block.attention.q_norm.weight,block.attention.k_norm.weight,
+                      block.attention.relative_bias_extension.net[-1].weight,
+                      block.mlp.in_proj.weight):
+            assert param.grad is not None and torch.isfinite(param.grad).all()
+            assert param.grad.abs().max() > 0
+    with pytest.raises(NotImplementedError):
+        model.require_legacy_partition_execution()
+
+
+def test_csr_checkpoint_forward_backward_parity():
+    torch.manual_seed(11)
+    ref = _model(**_options())
+    _nontrivial(ref)
+    csr = _model("torch_sparse",activation_checkpointing=True,**_options())
+    csr.load_state_dict(ref.state_dict(),strict=True)
+    x, kw = _case()
+    a, b = x.clone().requires_grad_(),x.clone().requires_grad_()
+    ya,yb = ref(a,**kw),csr(b,**kw)
+    torch.testing.assert_close(ya,yb,atol=3e-5,rtol=3e-5)
+    ya.square().mean().backward()
+    yb.square().mean().backward()
+    torch.testing.assert_close(a.grad,b.grad,atol=5e-5,rtol=5e-5)
+    for (name,p),(other,q) in zip(ref.named_parameters(),csr.named_parameters()):
+        assert name == other
+        if p.grad is None:
+            assert q.grad is None
+        else:
+            torch.testing.assert_close(p.grad,q.grad,atol=5e-5,rtol=5e-5)
+
+
+def test_factory_matches_legacy_and_checkpoint_contract():
+    x, kw = _case()
+    probe = SimpleNamespace(inputs=x,targets=x,coords=kw["coords"],
+                            conditioning=kw["conditioning"])
+    cfg = OmegaConf.create(dict(
+        _target_="graph_attention.models.dinat_dit.AlternatingDilatedGeometricDiT",
+        hidden_dim=24,num_heads=3,num_layers=2,mlp_ratio=2,condition_embed_dim=16,
+        use_absolute_coordinate_embedding=False,attention_hop_schedule=[1],
+        sparse_attention_backend="scatter",
+    ))
+    base,_ = instantiate_controlled_model(cfg,probe,seed=42)
+    cfg.update(_options())
+    modern,meta = instantiate_controlled_model(cfg,probe,seed=42)
+    assert meta["modernization"]["qk_norm"]
+    for name,value in base.state_dict().items():
+        if ".mlp." not in name:
+            torch.testing.assert_close(value,modern.state_dict()[name],atol=0,rtol=0)
+    for block in modern.blocks:
+        assert torch.count_nonzero(block.attention.relative_bias_extension(torch.randn(5,3))) == 0
+    copy,_ = instantiate_controlled_model(cfg,probe,seed=42)
+    _nontrivial(modern)
+    copy.load_state_dict(modern.state_dict(),strict=True)
+    torch.testing.assert_close(copy(x,**kw),modern(x,**kw))

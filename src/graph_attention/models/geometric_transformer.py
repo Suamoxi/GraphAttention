@@ -53,6 +53,9 @@ class GeometricSparseMultiheadAttention(SparseMultiheadAttention):
         edge_index: torch.Tensor,
         edge_displacement: torch.Tensor,
         sparse_adj: object | None = None,
+        *,
+        coords: torch.Tensor | None = None,
+        periodic_length: float | None = None,
     ) -> torch.Tensor:
         _validate_hidden_inputs(
             inputs,
@@ -72,6 +75,8 @@ class GeometricSparseMultiheadAttention(SparseMultiheadAttention):
             edge_index,
             edge_displacement,
             sparse_adj=sparse_adj,
+            coords=coords,
+            periodic_length=periodic_length,
         )
 
     def _forward_with_geometry_validated(
@@ -81,14 +86,16 @@ class GeometricSparseMultiheadAttention(SparseMultiheadAttention):
         edge_displacement: torch.Tensor,
         *,
         sparse_adj: object | None = None,
+        coords: torch.Tensor | None = None,
+        periodic_length: float | None = None,
     ) -> torch.Tensor:
-        score_bias = self.geometry_mlp(edge_displacement)
         return self._forward_validated(
-            inputs,
-            edge_index,
-            score_bias=score_bias,
-            sparse_adj=sparse_adj,
+            inputs, edge_index, score_bias=self._geometry_score_bias(edge_displacement),
+            sparse_adj=sparse_adj, coords=coords, periodic_length=periodic_length,
         )
+
+    def _geometry_score_bias(self, displacement):
+        return self.geometry_mlp(displacement)
 
 
 class GeometricSparseGraphTransformerBlock(nn.Module):

@@ -108,6 +108,7 @@ def build_dinat_partition_plan(
     """
     if not isinstance(model, AlternatingDilatedGeometricDiT):
         raise TypeError("M41.1 supports AlternatingDilatedGeometricDiT only")
+    model.require_legacy_partition_execution()
     if model.attention_hop_schedule != (1, 2):
         raise ValueError("partitioned execution supports only the historical (1,2) hop schedule")
     if coords.ndim != 2 or coords.shape[1] != model.spatial_dim:
@@ -212,6 +213,7 @@ def forward_partitioned_dinat(
     """
     if not isinstance(model, AlternatingDilatedGeometricDiT):
         raise TypeError("M41.1 supports AlternatingDilatedGeometricDiT only")
+    model.require_legacy_partition_execution()
     if model.attention_hop_schedule != (1, 2):
         raise ValueError("partitioned execution supports only the historical (1,2) hop schedule")
     if model.training:

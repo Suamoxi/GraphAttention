@@ -287,4 +287,21 @@ def _instantiate_matched_dit(
     if dinat_dit.attention_hop_schedule != (1,2):
         metadata["attention_mode"] = "scheduled_exact_hop_geometric"
         metadata["layer_topology_schedule"] = "repeat_" + "_".join(map(str,dinat_dit.attention_hop_schedule))
+    modern_options = dict(
+        qk_norm=bool(model_cfg.get("qk_norm", False)),
+        rope_fraction=float(model_cfg.get("rope_fraction", 0.0)),
+        positional_wavelengths=tuple(model_cfg.get("positional_wavelengths", (0.05, 0.2, 0.8))),
+        relative_bias_mode=str(model_cfg.get("relative_bias_mode", "displacement")),
+        ffn_type=str(model_cfg.get("ffn_type", "gelu")),
+    )
+    if (
+        modern_options["qk_norm"] or modern_options["rope_fraction"]
+        or modern_options["relative_bias_mode"] != "displacement"
+        or modern_options["ffn_type"] != "gelu"
+    ):
+        torch.manual_seed(seed + 2)
+        dinat_dit.configure_modernization(**modern_options)
+        metadata["modernization"] = dict(dinat_dit.modernization)
+        metadata["modernization_parameter_seed"] = seed + 2
+        metadata["policy"] = "matched_legacy_dinat_then_modernization"
     return dinat_dit, metadata

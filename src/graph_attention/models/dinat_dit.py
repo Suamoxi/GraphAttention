@@ -9,6 +9,9 @@ from torch.utils.checkpoint import checkpoint
 
 from graph_attention.geometry import edge_relative_displacement
 
+from .dinat_modern import (
+    ContinuousRoPE, HeadRMSNorm, RelativeBiasExtension, SwiGLUFFN, validate_wavelengths,
+)
 from .dit_common import (
     _BaseDiTGraphTransformer,
     _normalize_coordinates_by_graph,
@@ -50,6 +53,20 @@ def _tensor_version_or_none(tensor: torch.Tensor) -> int | None:
 class DiNATDiTMultiheadAttention(GeometricSparseMultiheadAttention):
     """M12 geometric sparse attention with the DiT block call signature."""
 
+    def _transform_query_key(self, query, key, coords, periodic_length):
+        if getattr(self, "q_norm", None) is not None:
+            query, key = self.q_norm(query), self.k_norm(key)
+        if getattr(self, "rope", None) is not None:
+            if coords is None:
+                raise ValueError("continuous RoPE requires global mesh coordinates")
+            query, key = self.rope(query, key, coords, periodic_length)
+        return query, key
+
+    def _geometry_score_bias(self, displacement):
+        bias = self.geometry_mlp(displacement)
+        extension = getattr(self, "relative_bias_extension", None)
+        return bias if extension is None else bias + extension(displacement)
+
     def forward(
         self,
         inputs: torch.Tensor,
@@ -58,6 +75,8 @@ class DiNATDiTMultiheadAttention(GeometricSparseMultiheadAttention):
         batch_index: torch.Tensor | None,
         edge_displacement: torch.Tensor,
         sparse_adj: object | None = None,
+        coords: torch.Tensor | None = None,
+        periodic_length: float | None = None,
     ) -> torch.Tensor:
         del batch_index
         # Hybrid BF16 AMP: retain the existing FP32 CSR attention implementation
@@ -78,7 +97,7 @@ class DiNATDiTMultiheadAttention(GeometricSparseMultiheadAttention):
                     inputs.float(),
                     edge_index,
                     edge_displacement,
-                    sparse_adj=sparse_adj,
+                    sparse_adj=sparse_adj, coords=coords, periodic_length=periodic_length,
                 )
             # Return the activation in the surrounding AMP precision, not
             # FP32, so the residual stream can retain BF16 where eligible.
@@ -87,7 +106,7 @@ class DiNATDiTMultiheadAttention(GeometricSparseMultiheadAttention):
             inputs,
             edge_index,
             edge_displacement,
-            sparse_adj=sparse_adj,
+            sparse_adj=sparse_adj, coords=coords, periodic_length=periodic_length,
         )
 
 
@@ -125,6 +144,11 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
         include_local_self_attention: bool = False,
         activation_checkpointing: bool = False,
         attention_hop_schedule: Sequence[int] = (1, 2),
+        qk_norm: bool = False,
+        rope_fraction: float = 0.0,
+        positional_wavelengths: Sequence[float] = (0.05, 0.2, 0.8),
+        relative_bias_mode: str = "displacement",
+        ffn_type: str = "gelu",
     ) -> None:
         # Sparse geometric attention does not use dense SDPA, but this argument
         # keeps the same public configuration contract as the other DiT models.
@@ -187,6 +211,62 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
         if observer is not None and not callable(observer):
             raise TypeError("block memory observer must be callable or None")
         self._block_memory_observer = observer
+
+        self.modernization = {}
+        self.configure_modernization(
+            qk_norm=qk_norm, rope_fraction=rope_fraction,
+            positional_wavelengths=positional_wavelengths,
+            relative_bias_mode=relative_bias_mode, ffn_type=ffn_type,
+        )
+
+    def configure_modernization(
+        self, *, qk_norm=False, rope_fraction=0.0,
+        positional_wavelengths=(0.05, 0.2, 0.8),
+        relative_bias_mode="displacement", ffn_type="gelu",
+    ):
+        """Install modules once, before device transfer and optimizer creation."""
+        from math import isfinite
+
+        if self.modernization:
+            raise RuntimeError("modernization already configured")
+        if relative_bias_mode not in ("displacement", "distance", "fourier"):
+            raise ValueError("invalid relative_bias_mode")
+        if ffn_type not in ("gelu", "swiglu"):
+            raise ValueError("invalid ffn_type")
+        fraction = float(rope_fraction)
+        if not isfinite(fraction) or not 0 <= fraction <= 1:
+            raise ValueError("rope_fraction must lie in [0, 1]")
+        waves = validate_wavelengths(positional_wavelengths)
+        if not (qk_norm or fraction or relative_bias_mode != "displacement" or ffn_type != "gelu"):
+            return
+        if self.use_absolute_coordinate_embedding:
+            raise ValueError("modernization requires use_absolute_coordinate_embedding=false")
+        for block in self.blocks:
+            attn = block.attention
+            if qk_norm:
+                attn.q_norm = HeadRMSNorm(attn.num_heads, attn.head_dim)
+                attn.k_norm = HeadRMSNorm(attn.num_heads, attn.head_dim)
+            if fraction:
+                attn.rope = ContinuousRoPE(
+                    attn.num_heads, attn.head_dim, self.spatial_dim, fraction, waves,
+                )
+            if relative_bias_mode != "displacement":
+                attn.relative_bias_extension = RelativeBiasExtension(
+                    self.spatial_dim, attn.num_heads, relative_bias_mode, waves,
+                )
+            if ffn_type == "swiglu":
+                block.mlp = SwiGLUFFN(self.hidden_dim, self.mlp_ratio, self.dropout)
+        self.modernization = dict(
+            qk_norm=bool(qk_norm), rope_fraction=fraction,
+            positional_wavelengths=list(waves), relative_bias_mode=relative_bias_mode,
+            ffn_type=ffn_type,
+        )
+
+    def require_legacy_partition_execution(self):
+        if self.modernization:
+            raise NotImplementedError(
+                "Modernized DiNAT supports standard forward only until partition parity is qualified"
+            )
 
     def _attention_edges_with_optional_self(
         self,
@@ -357,6 +437,9 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
             }
             if layer_sparse_adj is not None:
                 attention_kwargs["sparse_adj"] = layer_sparse_adj
+            rotary_coords = coords if self.modernization.get("rope_fraction", 0.0) else None
+            if rotary_coords is not None:
+                attention_kwargs.update(coords=rotary_coords, periodic_length=periodic_length)
 
             if self.activation_checkpointing and self.training and torch.is_grad_enabled():
                 # Bind the individual block and its fixed graph explicitly.
@@ -368,7 +451,9 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
                     state: torch.Tensor,
                     condition: torch.Tensor,
                     displacement: torch.Tensor,
+                    rotary_coordinates: torch.Tensor | None,
                     *,
+                    fixed_periodic_length=periodic_length,
                     fixed_block=block,
                     fixed_edges=layer_edge_index,
                     fixed_batch_index=batch_index,
@@ -378,6 +463,8 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
                     kwargs: dict[str, object] = {"edge_displacement": displacement}
                     if fixed_sparse_adj is not None:
                         kwargs["sparse_adj"] = fixed_sparse_adj
+                    if rotary_coordinates is not None:
+                        kwargs.update(coords=rotary_coordinates, periodic_length=fixed_periodic_length)
                     return fixed_block(
                         state, condition, edge_index=fixed_edges,
                         batch_index=fixed_batch_index,
@@ -390,6 +477,7 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
                     hidden,
                     condition_embedding,
                     layer_displacement,
+                    rotary_coords,
                     use_reentrant=False,
                     preserve_rng_state=True,
                 )
