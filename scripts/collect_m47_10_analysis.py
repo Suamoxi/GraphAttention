@@ -10,7 +10,7 @@ from tempfile import NamedTemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from scripts.collect_m47_11_analysis import command, RUNS
-from scripts.m47_10_compare import ARMS, expected_cases, write_comparison
+from scripts.m47_10_compare import ARMS, A3_PROGRESS_EPOCHS, expected_cases, write_comparison
 
 DEFAULT_ROOT = RUNS/"m47_10_relative_periodic"
 
@@ -50,12 +50,14 @@ def collect(root: Path, job_id: str | None, *, epoch: int | None = None,
             comparison_error = repr(exc)
         for name in ("submission.json","comparison.json","comparison.csv"):
             requested[f"evaluation/{name}"] = directory/name
-        for ai,arm in enumerate(ARMS):
+        groups = ([f"e{e:04d}/a3" for e in A3_PROGRESS_EPOCHS]
+                  if scope == "a3_progress" else list(ARMS))
+        for ai,group in enumerate(groups):
             for ci,case in enumerate(cases):
                 label = case.replace("/","_")
-                path = directory/arm/label
+                path = directory/group/label
                 for name in ("status.json","result.json",*(f"replicate_{j:04d}.json" for j in range(4))):
-                    requested[f"evaluation/{arm}/{label}/{name}"] = path/name
+                    requested[f"evaluation/{group}/{label}/{name}"] = path/name
                 for ext in ("out","err"):
                     filename = f"m47_10_eval_{job_id}_{ai*len(cases)+ci}.{ext}"
                     requested[f"slurm/{filename}"] = logs/filename
@@ -118,8 +120,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("job_id",nargs="?",help="Evaluation array job ID; omit to collect training only")
     p.add_argument("--root",type=Path,default=Path(os.environ.get("M47_10_ROOT",str(DEFAULT_ROOT))))
-    p.add_argument("--epoch",type=int,choices=(60,100))
-    p.add_argument("--scope",choices=("anchor","all"))
+    p.add_argument("--epoch",type=int,choices=(60,100,200))
+    p.add_argument("--scope",choices=("anchor","all","a3_progress"))
     p.add_argument("--training-jobs",nargs="+",default=(),help="Include Slurm logs/accounting for continuation stages")
     args = p.parse_args()
     collect(args.root,args.job_id,epoch=args.epoch,scope=args.scope,training_jobs=tuple(args.training_jobs))

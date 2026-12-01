@@ -46,3 +46,39 @@ def test_training_job_logs_collected_without_checkpoint(tmp_path, monkeypatch):
         manifest = json.loads(z.read(next(n for n in names if n.endswith("collection_manifest.json"))))
         assert manifest["training_job_ids"] == ["123"]
         assert "slurm/missing_job_123.err" in manifest["missing"]
+
+
+def test_a3_progress_partial_collection(tmp_path, monkeypatch):
+    root = tmp_path / "campaign"
+    directory = root / "evaluations" / "job_789"
+    case = directory / "e0150" / "a3" / "Re54_Ma0.2"
+    case.mkdir(parents=True)
+    (directory / "submission.json").write_text(json.dumps({"epoch": 200, "scope": "a3_progress"}))
+    (case / "status.json").write_text(json.dumps({"status": "failed", "error": "test"}))
+    monkeypatch.setattr("scripts.collect_m47_10_analysis.command", lambda *a: {"returncode": 0})
+    archive = collect(root, "789", logs=tmp_path)
+    with ZipFile(archive) as z:
+        names = z.namelist()
+        assert any(n.endswith("evaluation/e0150/a3/Re54_Ma0.2/status.json") for n in names)
+        manifest = json.loads(z.read(next(n for n in names if n.endswith("collection_manifest.json"))))
+        assert "evaluation/e0200/a3/Re94_Ma0.3/result.json" in manifest["missing"]
+        report = json.loads(z.read(next(n for n in names if n.endswith("comparison.json"))))
+        assert report["status"] == "partial_or_review_required"
+        assert report["epochs"] == [100, 150, 200]
+        assert len(report["missing_or_failed"]) == 18
+
+
+def test_a3_progress_matching_preserves_all_non_epoch_guards():
+    from scripts.m47_10_compare import METRICS, matching_error
+    reference = {
+        "epoch": 100, "revision": "same",
+        "generated_per_snapshot": [{"key": "paired", "source_core_sha256": "same"}],
+        "reference": {k: {"mean": 1.0} for k in METRICS},
+    }
+    candidate = {**reference, "epoch": 200}
+    assert matching_error(reference, candidate) == ["epoch"]
+    assert matching_error(reference, candidate, match_epoch=False) == []
+    candidate["revision"] = "different"
+    assert matching_error(reference, candidate, match_epoch=False) == ["revision"]
+    candidate["generated_per_snapshot"] = [{"key": "paired", "source_core_sha256": "wrong"}]
+    assert "paired Gaussian core hashes" in matching_error(reference, candidate, match_epoch=False)

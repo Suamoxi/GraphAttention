@@ -9,6 +9,7 @@ from pathlib import Path
 from statistics import mean
 
 ARMS = ("a1", "a2", "a3")
+A3_PROGRESS_EPOCHS = (100, 150, 200)
 CASES = ("Re54/Ma0.2", "Re54/Ma0.05", "Re54/Ma0.3",
          "Re94/Ma0.05", "Re94/Ma0.2", "Re94/Ma0.3")
 METRICS = ("longitudinal_fraction", "cross_cancellation", "tke_m2_s2",
@@ -23,9 +24,9 @@ MATCH_KEYS = ("epoch", "protocol", "revision", "seed", "steps", "sample_count",
 def expected_cases(scope):
     if scope == "anchor":
         return CASES[:1]
-    if scope == "all":
+    if scope in ("all", "a3_progress"):
         return CASES
-    raise ValueError("scope must be anchor or all")
+    raise ValueError("scope must be anchor, all or a3_progress")
 
 
 def mean_metric(population, key):
@@ -74,8 +75,9 @@ def read_row(result):
     return out
 
 
-def matching_error(reference, candidate):
-    differences = [key for key in MATCH_KEYS if reference.get(key) != candidate.get(key)]
+def matching_error(reference, candidate, *, match_epoch=True):
+    differences = [key for key in MATCH_KEYS
+                   if (match_epoch or key != "epoch") and reference.get(key) != candidate.get(key)]
     r = [(x["key"], x["source_core_sha256"]) for x in reference["generated_per_snapshot"]]
     c = [(x["key"], x["source_core_sha256"]) for x in candidate["generated_per_snapshot"]]
     if r != c:
@@ -140,8 +142,102 @@ def compare(root: Path, epoch: int, scope: str):
             "warning":"Metrics are conditional on valid fields; check invalid counts and per-realization paired differences. Validation only; four draws are exploratory."}
 
 
+def compare_a3_progress(root: Path):
+    """Compare A3 milestones under the same evaluation revision and noise."""
+    rows, cases, missing = [], {}, []
+    for case in CASES:
+        results, errors = {}, {}
+        for epoch in A3_PROGRESS_EPOCHS:
+            directory = root/f"e{epoch:04d}"/"a3"/case.replace("/", "_")
+            path = directory/"result.json"
+            if not path.is_file():
+                status_path = directory/"status.json"
+                detail = json.loads(status_path.read_text()) if status_path.is_file() else {"status": "missing"}
+                missing.append({**detail, "arm": "a3", "case": case, "epoch": epoch})
+                continue
+            result = json.loads(path.read_text())
+            if (result.get("status"), result.get("arm"), result.get("case"),
+                    result.get("epoch"), result.get("training_support")) != (
+                    "complete", "a3", case, epoch, "full_mesh"):
+                errors[str(epoch)] = ["result status/arm/case/epoch/training support mismatch"]
+                continue
+            if (not result.get("training_signature_sha256")
+                    or result.get("evaluated_checkpoint_signature_sha256") != result["training_signature_sha256"]
+                    or not result.get("checkpoint_sha256")):
+                errors[str(epoch)] = ["invalid A3 checkpoint provenance"]
+                continue
+            results[epoch] = result
+            row = read_row(result)
+            rs, gs = result["reference"]["spectral"], result["generated"]["spectral"]
+            for name in ("total", "longitudinal", "transverse"):
+                key = "E_"+name+"_m3_per_s2"
+                row[name+"_spectral_energy_ratio"] = (
+                    ratio(sum(gs[key]), sum(rs[key]))
+                    if rs is not None and gs is not None else None)
+            rows.append(row)
+        if 100 in results:
+            reference = results[100]
+            for epoch in (150, 200):
+                if epoch not in results:
+                    continue
+                candidate = results[epoch]
+                problems = matching_error(reference, candidate, match_epoch=False)
+                if reference["training_signature_sha256"] != candidate["training_signature_sha256"]:
+                    problems.append("training signature")
+                if reference["checkpoint_sha256"] == candidate["checkpoint_sha256"]:
+                    problems.append("identical checkpoint bytes at different epochs")
+                if problems:
+                    errors[str(epoch)] = problems
+        matched = len(results) == 3 and not errors
+        pairs = {}
+        if matched:
+            if len({r["checkpoint_sha256"] for r in results.values()}) != 3:
+                errors["checkpoints"] = ["checkpoint bytes repeated across milestones"]
+                matched = False
+        if matched:
+            for a, b in ((100, 150), (150, 200), (100, 200)):
+                aa, bb = results[a], results[b]
+                pair = {}
+                for key in ("longitudinal_fraction", "cross_cancellation", "tke_m2_s2", "divcurl_trim4"):
+                    x, y = mean_metric(aa["generated"], key), mean_metric(bb["generated"], key)
+                    pair[key+"_difference"] = y-x if x is not None and y is not None else None
+                paired = []
+                for x, y in zip(aa["generated_per_snapshot"], bb["generated_per_snapshot"], strict=True):
+                    row = {"key": x["key"]}
+                    for label, key in (("longitudinal_fraction", "longitudinal_energy_fraction_integrated"),
+                                       ("cross_cancellation", "cross_cancellation_integrated")):
+                        fx = x["spectral"][key] if x.get("spectral") else None
+                        fy = y["spectral"][key] if y.get("spectral") else None
+                        row[label+"_difference"] = fy-fx if fx is not None and fy is not None else None
+                    xk, yk = x.get("tke_m2_s2"), y.get("tke_m2_s2")
+                    row["tke_m2_s2_difference"] = yk-xk if xk is not None and yk is not None else None
+                    paired.append(row)
+                pair["paired_differences"] = paired
+                pairs[f"e{a:04d}_to_e{b:04d}"] = pair
+        cases[case] = {"matched_three_epoch_comparison": matched, "errors": errors,
+                       "completed_epochs": list(results), "differences": pairs}
+    # Check that every case used the same immutable checkpoint at each epoch.
+    for epoch in A3_PROGRESS_EPOCHS:
+        fingerprints = set()
+        for case in CASES:
+            path = root/f"e{epoch:04d}"/"a3"/case.replace("/", "_")/"result.json"
+            if path.is_file():
+                r = json.loads(path.read_text())
+                if r.get("status") == "complete":
+                    fingerprints.add((r.get("training_signature_sha256"), r.get("checkpoint_sha256")))
+        if len(fingerprints) > 1:
+            for case in CASES:
+                cases[case]["matched_three_epoch_comparison"] = False
+                cases[case]["errors"]["cross_case_checkpoint"] = "inconsistent checkpoint identity"
+                cases[case]["differences"] = {}
+    status = "complete" if not missing and all(c["matched_three_epoch_comparison"] for c in cases.values()) else "partial_or_review_required"
+    return {"protocol": "m47_10_a3_progress_v1", "status": status, "epochs": list(A3_PROGRESS_EPOCHS),
+            "scope": "a3_progress", "cases": cases, "missing_or_failed": missing, "rows": rows,
+            "warning": "Validation only, four paired draws/case. Spectral energy ratios use identical uniform-width bins inside the Nyquist sphere; TKE is the full-grid measure. Check invalid counts. Not an independent-seed training comparison."}
+
+
 def write_comparison(root, epoch, scope):
-    result = compare(root, epoch, scope)
+    result = compare_a3_progress(root) if scope == "a3_progress" else compare(root, epoch, scope)
     path = root/"comparison.json"
     temp = root/"comparison.json.tmp"
     temp.write_text(json.dumps(result, indent=2, allow_nan=False)+"\n")
@@ -162,8 +258,8 @@ def write_comparison(root, epoch, scope):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--epoch", type=int, choices=(60,100), required=True)
-    parser.add_argument("--scope", choices=("anchor","all"), required=True)
+    parser.add_argument("--epoch", type=int, choices=(60,100,200), required=True)
+    parser.add_argument("--scope", choices=("anchor","all","a3_progress"), required=True)
     args = parser.parse_args()
     write_comparison(args.root,args.epoch,args.scope)
 

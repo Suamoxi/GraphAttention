@@ -1967,3 +1967,19 @@ absolute error, gradient and loss parity on two crop origins.
 See scripts/m47_12_partition.py, tests/unit/test_m47_12_partition.py,
 docs/NUMERICAL_CONVENTIONS.md and the M47.12 protocol. Cause of old
 residual and real 64^3 result are pending; no model/task change.
+
+
+### M47.10 A3 training-duration comparison
+
+Use `bash scripts/slurm/m47_10_submit_eval.sh 200 a3_progress` after the
+immutable A3 milestones 100, 150 and 200 exist. The 18 array tasks cover
+three milestones times six cases; same frozen validation references,
+four paired iid Gaussian draws/case and 50-step Heun generation at each.
+Re-evaluate E100 at the same evaluation revision. No change to model,
+training, sampling or scientific population. Existing evaluator and
+collector are reused; a3_progress compares different epochs while
+retaining all non-epoch matching guards, verifies A3 training signature
+and checkpoint identity, records paired differences, spectral energy
+ratios and partial failures. Output under evaluations/job_ID/eNNNN/a3;
+automatic compact analysis ZIP after any completion status.
+Tests in test_m47_10_collection.py; target execution pending.

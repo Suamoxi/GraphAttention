@@ -19,14 +19,21 @@ SCOPE=${2:?Missing scope}
 SHA=${3:?Missing submitted revision}
 case "$SCOPE" in
     anchor) CASES=("Re54/Ma0.2");;
-    all) CASES=("Re54/Ma0.2" "Re54/Ma0.05" "Re54/Ma0.3" "Re94/Ma0.05" "Re94/Ma0.2" "Re94/Ma0.3");;
+    all|a3_progress) CASES=("Re54/Ma0.2" "Re54/Ma0.05" "Re54/Ma0.3" "Re94/Ma0.05" "Re94/Ma0.2" "Re94/Ma0.3");;
     *) exit 2;;
 esac
 ARMS=(a1 a2 a3)
 N=${#CASES[@]}
-ARM=${ARMS[$((SLURM_ARRAY_TASK_ID / N))]}
 CASE=${CASES[$((SLURM_ARRAY_TASK_ID % N))]}
-OUT="$ROOT/evaluations/job_$SLURM_ARRAY_JOB_ID/$ARM/${CASE//\//_}"
+if [ "$SCOPE" = a3_progress ]; then
+    EPOCHS=(100 150 200)
+    EPOCH=${EPOCHS[$((SLURM_ARRAY_TASK_ID / N))]}
+    ARM=a3
+    OUT="$ROOT/evaluations/job_$SLURM_ARRAY_JOB_ID/e$(printf '%04d' "$EPOCH")/$ARM/${CASE//\//_}"
+else
+    ARM=${ARMS[$((SLURM_ARRAY_TASK_ID / N))]}
+    OUT="$ROOT/evaluations/job_$SLURM_ARRAY_JOB_ID/$ARM/${CASE//\//_}"
+fi
 TRAIN="$ROOT/$ARM/train_s42"
 cd "$REPO"
 test -z "$(git status --porcelain)"
@@ -40,12 +47,12 @@ for mount in /archivenfs /archive2; do
     if [ -d "$mount" ]; then BIND+=(-B "$mount:$mount"); fi
 done
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
-singularity exec --nv "${BIND[@]}" "$IMAGE" "$PYTHON" -m pytest -q \
+singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" "$IMAGE" "$PYTHON" -m pytest -q \
     tests/unit/test_m47_10_evaluation.py tests/unit/test_m47_9b_boundary_metrics.py \
     tests/unit/test_m47_10_variants.py
 ARGS=()
 if [ "${M47_10_STORE_FIELDS:-1}" = 1 ]; then ARGS+=(--store-fields); fi
-singularity exec --nv "${BIND[@]}" "$IMAGE" "$PYTHON" -u -m scripts.m47_10_evaluate \
+singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" "$IMAGE" "$PYTHON" -u -m scripts.m47_10_evaluate \
     --arm "$ARM" --case "$CASE" --epoch "$EPOCH" --train-dir "$TRAIN" \
     --output-dir "$OUT" --repo "$REPO" --archive-root "$DATA" --reference-dir "$REFS" \
     --samples 4 --steps 50 "${ARGS[@]}"
