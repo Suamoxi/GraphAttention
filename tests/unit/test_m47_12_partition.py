@@ -40,3 +40,19 @@ def test_scratch_campaign_contract():
     from scripts.m47_12_partition import CORE, HALO, START, TARGET, STAGES
     assert (CORE, HALO, CORE+2*HALO)==(64,15,94)
     assert START==0 and TARGET==100 and STAGES==(50,100)
+
+
+def test_rng_alignment_is_checkpointed_and_rejects_mismatch(tmp_path):
+    import json
+    import pytest
+    from scripts.m47_12_partition import require_rng_alignment, tensor_sha256
+
+    generator=torch.Generator().manual_seed(1042)
+    references={"50":{"training_rng_sha256":tensor_sha256(generator.get_state())}}
+    require_rng_alignment(tmp_path,50,generator,references)
+    path=tmp_path/"rng_alignment_0050.json"
+    assert json.loads(path.read_text())["matched"] is True
+    torch.rand(1,generator=generator)
+    with pytest.raises(RuntimeError,match="RNG streams differ"):
+        require_rng_alignment(tmp_path,50,generator,references)
+    assert json.loads(path.read_text())["matched"] is False

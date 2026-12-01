@@ -86,6 +86,11 @@ def run(args):
         if (saved["signature_sha256"] != checkpoint_signature
                 or int(saved["epoch"]) != args.epoch-1 or len(saved["history"]) != args.epoch):
             raise RuntimeError("checkpoint does not match immutable requested milestone")
+        if partition_signature is not None and partition_signature["content"]["protocol"]=="m47_12_partition_scratch_v2":
+            rng_digest=hashlib.sha256(saved["training_generator_state"].detach().cpu().contiguous().numpy().tobytes()).hexdigest()
+            if (rng_digest!=manifest["reference_checkpoints"][str(args.epoch)]["training_rng_sha256"]
+                    or saved.get("initialization")!=manifest["initialization"]):
+                raise RuntimeError("partition checkpoint RNG or initialization metadata mismatch")
         ids = [sid for sid in split.validation_ids if dataset.case_by_sample_id[sid] == args.case]
         if len(ids) != 5:
             raise RuntimeError("require the original five validation snapshots")

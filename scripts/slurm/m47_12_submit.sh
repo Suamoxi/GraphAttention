@@ -17,7 +17,11 @@ export M47_12_EPOCH=100
 mkdir -p "$ROOT/submissions"
 exec 9>"$ROOT/submissions/submit.lock"
 flock -n 9 || { echo "Concurrent M47.12 submission" >&2; exit 2; }
-pending=$(squeue -h -u "$USER" -n m47_12_runtime,m47_12_partition,m47_12_eval -o '%i %j %T')
+JOB_NAMES=m47_12_partition,m47_12_eval
+if [[ "$MODE" == both ]]; then
+    JOB_NAMES="$JOB_NAMES,m47_12_runtime"
+fi
+pending=$(squeue -h -u "$USER" -n "$JOB_NAMES" -o '%i %j %T')
 if [ -n "$pending" ]; then
     printf 'Existing M47.12 jobs; refusing duplicate submission:\n%s\n' "$pending" >&2
     exit 2

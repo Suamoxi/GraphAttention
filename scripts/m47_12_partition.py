@@ -200,6 +200,16 @@ def state_sha256(model):
     return h.hexdigest()
 
 
+def require_rng_alignment(out, epoch, generator, references):
+    expected=references[str(epoch)]["training_rng_sha256"]
+    actual=tensor_sha256(generator.get_state())
+    atomic_json(out/f"rng_alignment_{epoch:04d}.json",
+                {"epoch":epoch,"expected_full_mesh":expected,"actual_partition":actual,
+                 "matched":actual==expected})
+    if actual!=expected:
+        raise RuntimeError("partition/full-mesh training RNG streams differ")
+
+
 def control_checkpoint(path, origin, initialization, epoch):
     saved = torch.load(path, map_location="cpu", weights_only=True)
     if (saved["signature_sha256"] != origin["sha256"]
@@ -275,8 +285,8 @@ def train(args):
                         raise FileNotFoundError(milestone)
                     _atomic_torch_save(saved,milestone)
             del saved
-            if start in STAGES and tensor_sha256(generator.get_state())!=references[str(start)]["training_rng_sha256"]:
-                raise RuntimeError("partition training RNG differs from full-mesh reference at resume boundary")
+            if start in STAGES:
+                require_rng_alignment(out,start,generator,references)
         else:
             atomic_json(out/"partition_manifest.json",signature)
             atomic_json(out/"full_mesh_reference_signature.json",origin)
@@ -389,13 +399,7 @@ def train(args):
                 _atomic_torch_save(checkpoint,milestone)
             atomic_json(out/"history.json",{"epochs":history})
             if epoch+1 in STAGES:
-                expected=references[str(epoch+1)]["training_rng_sha256"]
-                actual=tensor_sha256(generator.get_state())
-                atomic_json(out/f"rng_alignment_{epoch+1:04d}.json",
-                            {"epoch":epoch+1,"expected_full_mesh":expected,"actual_partition":actual,
-                             "matched":actual==expected})
-                if actual!=expected:
-                    raise RuntimeError("partition/full-mesh training RNG streams differ")
+                require_rng_alignment(out,epoch+1,generator,references)
             report.update(completed_epochs=epoch+1,latest_full_mesh_validation_mse=validation["mean"])
             write_status()
             print(f"[M47.12-P] completed={epoch+1} full_validation={validation['mean']:.6g} wall={row['epoch_wall_seconds']:.1f}s",flush=True)
