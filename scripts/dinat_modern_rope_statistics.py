@@ -39,6 +39,65 @@ def select_edges(edges: torch.Tensor, maximum: int) -> torch.Tensor:
     return edges[:, picks]
 
 
+def periodic_cut_locus(coords, edges, length):
+    """Audit every edge, not just the directional-projection sample."""
+    if length is None:
+        return None
+    maximum = 0.0
+    near = 0
+    total = int(edges.shape[1])
+    tolerance = 1e-6 * length
+    for part in edges.split(65536, dim=1):
+        if not part.numel():
+            continue
+        delta = edge_relative_displacement(coords, part, periodic_length=length)
+        absolute = delta.abs()
+        maximum = max(maximum, float(absolute.max()))
+        near += int(((absolute - length / 2).abs() <= tolerance).any(dim=1).sum())
+    return dict(
+        total_directed_edges=total,
+        max_absolute_component=maximum,
+        max_absolute_component_over_box=maximum / length,
+        minimum_margin_to_half_box=length / 2 - maximum,
+        near_half_box_tolerance=tolerance,
+        near_half_box_edge_count=near,
+    )
+
+
+def phase_summary(displacement, wavevectors, periodic_length):
+    # Match the integer reciprocal lattice rounding/fallback in ContinuousRoPE.
+    waves = wavevectors.double()
+    if periodic_length is not None:
+        fundamental = 2*pi / periodic_length
+        modes = (waves / fundamental).round()
+        axis = waves.abs().argmax(dim=-1, keepdim=True)
+        fallback = torch.zeros_like(modes).scatter_(
+            -1, axis, waves.gather(-1, axis).sign())
+        modes = torch.where(modes.abs().sum(-1, keepdim=True) == 0,
+                            fallback, modes)
+        waves = modes * fundamental
+    else:
+        modes = None
+    # Limit peak diagnostic memory; report each distinct effective vector.
+    unique = torch.unique(waves.reshape(-1, waves.shape[-1]), dim=0)
+    entries = []
+    for vector in unique:
+        raw = (displacement @ vector).abs()
+        wrapped = ((displacement @ vector + pi).remainder(2*pi) - pi).abs()
+        entry = dict(
+            wavevector=vector.tolist(),
+            wavelength=float(2*pi / vector.norm()),
+            phase_absolute=quantiles(raw),
+            phase_wrapped_absolute=quantiles(wrapped),
+            fraction_above_pi=float((raw > pi).double().mean()),
+            fraction_near_zero_wrapped=float((wrapped < .1).double().mean()),
+        )
+        if modes is not None:
+            entry["integer_mode"] = (vector / fundamental).round().long().tolist()
+        entries.append(entry)
+    return entries
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference-run", type=Path, required=True,
@@ -69,8 +128,11 @@ def main():
     dimension = coords.shape[1]
     # Reuse actual direction construction from the current model, rather than
     # defining a second independent directional convention.
-    directions = ContinuousRoPE(4, 32, dimension, .5, (.05, .2, .8)).wavevectors.double()
-    directions = directions.flatten(0, 1)
+    heads = int(cfg.model.num_heads)
+    head_dim = int(cfg.model.hidden_dim) // heads
+    provisional = (.05, .2, .8)
+    wavevectors = ContinuousRoPE(heads, head_dim, dimension, .5, provisional).wavevectors
+    directions = wavevectors.double().flatten(0, 1)
     directions = directions / directions.norm(dim=-1, keepdim=True)
     directions = torch.unique(directions.round(decimals=6), dim=0)
     directions = directions / directions.norm(dim=-1, keepdim=True)
@@ -82,10 +144,14 @@ def main():
         periodic_length_nondimensional=periodic_length,
         max_sampled_edges=args.max_edges, target_phase_radians=args.target_phase,
         modes_are_proposals_not_qualified=True, topologies={},
+        num_heads=heads, head_dim=head_dim, rope_fraction=.5,
+        provisional_wavelengths=list(provisional),
     )
     topologies = {"local": batch.edge_index, **batch.attention_edge_indices}
     for name, edges in topologies.items():
-        edges = select_edges(edges.cpu(), args.max_edges)
+        edges = edges.cpu()
+        cut_locus = periodic_cut_locus(coords, edges, periodic_length)
+        edges = select_edges(edges, args.max_edges)
         displacement = edge_relative_displacement(
             coords, edges, periodic_length=periodic_length,
         )
@@ -97,6 +163,8 @@ def main():
             length=quantiles(radii),
             absolute_directional_projection_nonzero=quantiles(positive),
             positive_projection_fraction=float((projection > 1e-12).double().mean()),
+            periodic_cut_locus=cut_locus,
+            provisional_phase_by_wavevector=phase_summary(displacement, wavevectors, periodic_length),
         )
         report["topologies"][name] = metrics
     candidates = []
@@ -119,6 +187,15 @@ def main():
                          snapped_axis_phase_at_scale=2*pi*integer_mode*separation/periodic_length)
         candidates.append(entry)
     report["candidate_wavelengths"] = candidates
+    if candidates:
+        candidate_waves = tuple(entry["desired_wavelength"] for entry in candidates)
+        candidate_vectors = ContinuousRoPE(heads, head_dim, dimension, .5, candidate_waves).wavevectors
+        for name, edges in topologies.items():
+            sample_edges = select_edges(edges.cpu(), args.max_edges)
+            delta = edge_relative_displacement(coords, sample_edges, periodic_length=periodic_length)
+            report["topologies"][name]["candidate_phase_by_wavevector"] = phase_summary(
+                delta, candidate_vectors, periodic_length,
+            )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if args.output.exists():
         raise FileExistsError(f"refusing to overwrite: {args.output}")
