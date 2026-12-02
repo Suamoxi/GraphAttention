@@ -111,15 +111,13 @@ For periodic directions, inspect the **actual snapped vector components**:
 axis-derived wavelength values in the report are diagnostic proposals, not
 an exact account of diagonal-mode snapping.
 
-Only after the numerical qualification and mesh audit pass, launch an
-isolated short matched ablation:
+The following original launch instructions are superseded by the measured-mesh
+qualification and full-size memory gate below. Do not start an ungated run.
 
 ```bash
 cd /scratch/coop/theret/GraphAttention_modern
-sbatch --array=0 scripts/slurm/dinat_modern_train.slurm
-# After A0 and representative memory pilots have passed:
-# sbatch scripts/slurm/dinat_modern_train.slurm
-# sbatch scripts/slurm/dinat_modern_eval.slurm
+sbatch scripts/slurm/dinat_modern_memory.slurm
+# Review the reports before training.
 ```
 
 The A0-A6 array uses the M49 blocked split, seed 42, 128 channels, 10 layers,
@@ -140,3 +138,55 @@ standard-forward qualification to M41 executors.
 M41.1/M41.2/M41.3 always add the coordinate projection in their legacy
 implementations, so **even relative-only A0** is excluded until their execution
 contract is adapted. All modernized models are likewise excluded.
+
+
+## Measured M49 periodic gate (2026-12-02)
+
+At revision `9f91d82e3d9de0390fccd1eb611344a94dbdbaae`,
+Grace job 526455 completed (55 passed, 1 DGL skip, 0 failures).
+Job 526456 completed the actual training-mesh audit:
+32^3 nodes, box length 1, 196608 local and 589824 dilated directed
+edges, no edges near the minimum-image cut locus.
+
+For this **specific campaign** (not a general default for other meshes),
+freeze the measured candidate wavelength set in
+`scripts/dinat_modern_campaign.py`:
+`[0.13884009181744894, 0.2267249205292772, 0.2776801836348979]`.
+The largest integer mode component is 7 instead of 20; the sampled
+phase-increment fraction above pi is zero for both shells. There is
+partial reciprocal-mode redundancy, and physical fidelity remains unproven.
+
+Run the seven full-size benchmark arms before launching training:
+
+```bash
+cd /scratch/coop/theret/GraphAttention_modern
+git pull --ff-only origin dinat-modernization
+sbatch scripts/slurm/dinat_modern_memory.slurm
+# After the array finishes:
+bash scripts/collect_dinat_modern_analysis.sh
+```
+
+This reuses the M49 accumulated optimizer benchmark with two warm-up
+updates, three measured updates and three inference-mode loss evaluations.
+The 16 fixed training snapshots, original scalers, topology, effective
+batch 8x2, FP32 policy, model dimensions and optimizer are held fixed.
+Each report is written under qualification/memory_<array_job>_a<arm>.json.
+The conservative screen uses 85% of GPU capacity for peak allocated and
+90% for peak reserved memory. Do not independently reduce the microbatch
+for individual arms; review any failure and choose a common execution policy.
+
+The training entry point now consumes the original M49 resolved
+configuration and the original split and scaler artifacts (hashes recorded).
+It requires a safe per-arm benchmark report on the current clean revision
+and the same runtime/hardware before running. The pilot remains 25 epochs,
+no implicit continuation or overwrite. After review, to launch just A0:
+
+```bash
+export DINAT_MODERN_MEMORY_JOB=<completed_array_job_id>
+sbatch --array=0 scripts/slurm/dinat_modern_train.slurm
+```
+
+The existing native Linux ZIP collector includes all qualification JSON
+reports, logs and evaluation metrics without collecting checkpoint tensors.
+No M41 execution changes, physical-improvement claims, or large-mesh
+generalization claims follow from the small-graph qualification.
