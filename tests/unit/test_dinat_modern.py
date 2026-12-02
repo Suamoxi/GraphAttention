@@ -132,3 +132,78 @@ def test_factory_matches_legacy_and_checkpoint_contract():
     _nontrivial(modern)
     copy.load_state_dict(modern.state_dict(),strict=True)
     torch.testing.assert_close(copy(x,**kw),modern(x,**kw))
+
+
+def test_relative_only_a0_rejects_unqualified_m41_paths():
+    # M41 executors still add absolute coordinate projection unconditionally.
+    legacy_relative = _model()
+    with pytest.raises(NotImplementedError, match="relative-only"):
+        legacy_relative.require_legacy_partition_execution()
+
+
+def test_rope_periodic_wavevectors_are_reciprocal_lattice_modes():
+    rope = ContinuousRoPE(4, 32, 3, 0.5, (0.05, 0.2, 0.8))
+    coords = torch.tensor([[0.11, 0.24, 0.39], [0.83, 0.46, 0.91]])
+    q = torch.randn(2, 4, 32)
+    k = torch.randn(2, 4, 32)
+    wrapped = coords + torch.tensor([[2., -1., 0.], [-3., 1., 4.]])
+    q0, k0 = rope(q, k, coords, periodic_length=1.)
+    q1, k1 = rope(q, k, wrapped, periodic_length=1.)
+    torch.testing.assert_close(q0, q1, atol=1e-4, rtol=1e-4)
+    torch.testing.assert_close(k0, k1, atol=1e-4, rtol=1e-4)
+
+
+@pytest.mark.parametrize("backend", ["torch_sparse", "torch_sparse_triton"])
+def test_gpu_sparse_modern_parity_and_checkpoint(backend):
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    if backend == "torch_sparse_triton":
+        pytest.importorskip("triton")
+    torch.manual_seed(29)
+    scatter = _model("scatter", **_options()).cuda()
+    _nontrivial(scatter)
+    sparse = _model(backend, activation_checkpointing=True, **_options()).cuda()
+    sparse.load_state_dict(scatter.state_dict(), strict=True)
+    x, kwargs = _case()
+    kwargs = {key: value.cuda() if isinstance(value, torch.Tensor) else value
+              for key, value in kwargs.items()}
+    a = x.cuda().requires_grad_()
+    b = a.detach().clone().requires_grad_()
+    y0 = scatter(a, **kwargs)
+    y1 = sparse(b, **kwargs)
+    torch.testing.assert_close(y0, y1, atol=5e-4, rtol=5e-4)
+    y0.square().mean().backward()
+    y1.square().mean().backward()
+    torch.testing.assert_close(a.grad, b.grad, atol=5e-4, rtol=5e-4)
+    for (name, p), (other, q) in zip(scatter.named_parameters(),
+                                     sparse.named_parameters(), strict=True):
+        assert name == other
+        if p.grad is None:
+            assert q.grad is None
+        else:
+            assert torch.isfinite(q.grad).all()
+            torch.testing.assert_close(p.grad, q.grad, atol=5e-4, rtol=5e-4)
+
+
+@pytest.mark.parametrize("checkpointing", [False, True])
+def test_gpu_bf16_modern_sparse_island(checkpointing):
+    pytest.importorskip("triton")
+    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+        pytest.skip("CUDA BF16 required")
+    model = _model("torch_sparse_triton", activation_checkpointing=checkpointing,
+                   **_options()).cuda()
+    _nontrivial(model)
+    x, kwargs = _case()
+    kwargs = {key: value.cuda() if isinstance(value, torch.Tensor) else value
+              for key, value in kwargs.items()}
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        result = model(x.cuda(), **kwargs)
+    assert result.dtype == torch.bfloat16
+    assert torch.isfinite(result).all()
+    result.float().square().mean().backward()
+    for block in model.blocks:
+        for param in (block.attention.q_norm.weight,
+                      block.attention.k_norm.weight,
+                      block.attention.relative_bias_extension.net[-1].weight,
+                      block.mlp.in_proj.weight):
+            assert param.grad is not None and torch.isfinite(param.grad).all()
