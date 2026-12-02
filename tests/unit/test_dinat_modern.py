@@ -5,6 +5,8 @@ import pytest
 import torch
 from omegaconf import OmegaConf
 
+from graph_attention.geometry import edge_relative_displacement
+from graph_attention.geometry.connectivity import exact_two_hop_edge_index
 from graph_attention.models.dinat_dit import AlternatingDilatedGeometricDiT
 from graph_attention.models.dinat_modern import ContinuousRoPE, HeadRMSNorm
 from graph_attention.training.model_factory import instantiate_controlled_model
@@ -15,17 +17,20 @@ def _options():
                 ffn_type="swiglu", positional_wavelengths=(.1,.3,1.))
 
 
-def _model(backend="scatter", **kwargs):
+def _model(backend="scatter", *, hop_schedule=(1,), **kwargs):
     return AlternatingDilatedGeometricDiT(
         in_channels=5, out_channels=5, hidden_dim=24, num_heads=3,
         num_layers=2, spatial_dim=3, mlp_ratio=2, conditioning_channels=1,
         condition_embed_dim=16, use_absolute_coordinate_embedding=False,
-        attention_hop_schedule=(1,), sparse_attention_backend=backend, **kwargs,
+        attention_hop_schedule=hop_schedule, sparse_attention_backend=backend, **kwargs,
     )
 
 
 def _case():
-    coords = torch.tensor([[.02,.1,.2],[.98,.1,.2],[.1,.4,.3],[.3,.6,.7]])
+    # No edge lies on the periodic minimum-image cut locus (|delta|=L/2).
+    # The 0--1 edge still crosses a periodic face. Half-box ties are tested
+    # separately because the historical signed displacement is discontinuous.
+    coords = torch.tensor([[.02,.1,.2],[.98,.1,.2],[.1,.4,.3],[.3,.58,.68]])
     edges = torch.tensor([[0,1,1,2,2,3,3,0],[1,0,2,1,3,2,0,3]])
     return torch.randn(4,5), dict(coords=coords, edge_index=edges,
                                  conditioning=torch.tensor([[.4]]), periodic_length=1.)
@@ -71,7 +76,12 @@ def test_model_symmetry_and_gradients():
     y = model(x,**kw)
     assert y.abs().max() > 0
     shift = torch.tensor([.13,.37,.22])
-    torch.testing.assert_close(y,model(x,**dict(kw,coords=(kw["coords"]+shift)%1.)),
+    shifted = (kw["coords"] + shift) % 1.
+    displacement = edge_relative_displacement(kw["coords"], kw["edge_index"], periodic_length=1.)
+    shifted_displacement = edge_relative_displacement(shifted, kw["edge_index"], periodic_length=1.)
+    assert displacement.abs().max() < .49
+    torch.testing.assert_close(displacement, shifted_displacement, atol=1e-6, rtol=0)
+    torch.testing.assert_close(y,model(x,**dict(kw,coords=shifted)),
                                atol=3e-5,rtol=3e-5)
     order = torch.tensor([2,0,3,1])
     yp = model(x[order],**dict(kw,coords=kw["coords"][order],
@@ -207,3 +217,62 @@ def test_gpu_bf16_modern_sparse_island(checkpointing):
                       block.attention.relative_bias_extension.net[-1].weight,
                       block.mlp.in_proj.weight):
             assert param.grad is not None and torch.isfinite(param.grad).all()
+
+
+@pytest.mark.parametrize("bias_mode", ["displacement", "distance", "fourier"])
+@pytest.mark.parametrize("periodic", [False, True])
+def test_trained_bias_symmetries_with_dilated_topology(bias_mode, periodic):
+    # Exercise both attention shells and a nonzero learned residual bias.
+    # Testing only the zero-initialized residual cannot establish its symmetry.
+    torch.manual_seed(73)
+    model = _model(hop_schedule=(1, 2),
+                   **dict(_options(), relative_bias_mode=bias_mode))
+    _nontrivial(model)
+    with torch.no_grad():
+        for block in model.blocks:
+            if bias_mode != "displacement":
+                block.attention.relative_bias_extension.net[-1].weight.normal_(std=.1)
+    x, kw = _case()
+    coords, edges = kw["coords"], kw["edge_index"]
+    dilated = exact_two_hop_edge_index(edges, len(coords))
+    assert dilated.numel() > 0
+    kw["attention_edge_indices"] = {"dilated": dilated}
+    kw["periodic_length"] = 1. if periodic else None
+    shifted = coords + torch.tensor([.13, .37, .22])
+    if periodic:
+        shifted = shifted.remainder(1.)
+        for topology in (edges, dilated):
+            delta = edge_relative_displacement(coords, topology, periodic_length=1.)
+            delta_shifted = edge_relative_displacement(shifted, topology, periodic_length=1.)
+            assert delta.abs().max() < .49
+            torch.testing.assert_close(delta, delta_shifted, atol=1e-6, rtol=0)
+    y = model(x, **kw)
+    assert y.abs().max() > 0
+    torch.testing.assert_close(model(x, **dict(kw, coords=shifted)), y,
+                               atol=3e-5, rtol=3e-5)
+    order = torch.tensor([2, 0, 3, 1])
+    inverse = order.argsort()
+    permuted = model(x[order], **dict(
+        kw, coords=coords[order], edge_index=inverse[edges],
+        attention_edge_indices={"dilated": inverse[dilated]},
+    ))
+    torch.testing.assert_close(permuted, y[order], atol=3e-5, rtol=3e-5)
+
+
+def test_half_box_cut_locus_rope_scores_not_signed_displacement():
+    # Keep an explicit half-box case for the rotary scores. No assertion
+    # of continuity is made for the legacy signed-displacement MLP there.
+    coords = torch.tensor([[0.02, .10, .20], [.30, .60, .70]])
+    edges = torch.tensor([[0, 1], [1, 0]])
+    delta = edge_relative_displacement(coords, edges, periodic_length=1.)
+    torch.testing.assert_close(delta[:, 1:].abs(), torch.full((2, 2), .5))
+    shifted = (coords + torch.tensor([.13, .37, .22])).remainder(1.)
+    shifted_delta = edge_relative_displacement(shifted, edges, periodic_length=1.)
+    torch.testing.assert_close(shifted_delta.abs(), delta.abs(), atol=1e-6, rtol=0)
+    torch.manual_seed(74)
+    rope = ContinuousRoPE(3, 8, 3, .5, (.1, .3, 1.))
+    q, k = torch.randn(2, 3, 8), torch.randn(2, 3, 8)
+    def scores(c):
+        qr, kr = rope(q, k, c, periodic_length=1.)
+        return (qr[edges[1]] * kr[edges[0]]).sum(-1)
+    torch.testing.assert_close(scores(shifted), scores(coords), atol=4e-5, rtol=4e-5)
