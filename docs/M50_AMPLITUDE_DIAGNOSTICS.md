@@ -340,3 +340,49 @@ resumes explicitly via M51_MODE=resume M51_MAX_EPOCHS=<cumulative> and
 `sbatch --array=0 or 1 scripts/slurm/m51_train.slurm`. Immutable milestones
 can be evaluated by M51_EVAL_EPOCH=<epoch> and `sbatch --array=0 or 3
 scripts/slurm/m51_eval.slurm`. No changes to old experiment outputs.
+
+
+## Conservative-variable shell spectra (report supplement)
+
+Read only the existing 30 M49 and six M51 immutable checkpoint generation
+populations (Heun-50, seed 5678, 180 reference and 180 generated IDs); also
+read the frozen CFD train/validation populations, never test fields. Use
+the existing canonical Cartesian node mapping and verify each saved
+reference against the reread validation fields exactly. Enforce the
+physical nondimensionalization, channel order, split and generation
+provenance. No model execution, new sampling, training or field correction.
+
+For each of rho, rhou, rhov, rhow, rhoE subtract the spatial mean in FP64.
+For an orthonormal FFT on N unique nodes, sum |qhat'|^2/N in integer
+lattice shells [j-0.5,j+0.5). Include all nonzero modes in the cube,
+including the Nyquist planes and corners outside the Nyquist sphere.
+No 1/2 factor and no division by shell occupancy or shell width. Thus the
+shell sum equals the spatial variance (Parseval); fail on relative
+closure error >1e-10. This scalar diagnostic does not change the existing
+velocity/Helmholtz spectra or their Nyquist-sphere convention.
+
+Report equal-realization mean absolute shell power, per-snapshot power
+and variance, standard deviation, 5/95 percentiles, mean spectrum divided
+by mean variance, and separate mean of individually variance-normalized
+spectra (zero-variance cases omitted and counted). Constant channels
+have undefined normalized spectra, not fabricated zeros. All axes use
+the same dimensionless integer shell index kL/(2*pi). Only an isotropic
+Cartesian cube is supported. A common periodic extension of the unique
+grid is analyzed even for native endpoint-inclusive nonperiodic models;
+boundary discontinuities may affect high-k power.
+
+Run on Grace with `sbatch --gres=gpu:0 scripts/slurm/m50_conservative_spectra.slurm`
+after updating an idle main checkout. To avoid changing an active checkout,
+one may stage only the new audit/test/launcher/collector files with
+`git archive` from their main commit, set M50_SPECTRA_CODE and
+M50_SPECTRA_REVISION, and use the unchanged checkout for the already
+qualified data/geometry helpers. The launcher verifies staged files against
+the recorded commit and records the actual helper checkout revision. Output
+under GraphAttention_runs/m50/conservative_spectra/job_ID, with index.json,
+spectra.csv and individual compressed per-population reports. Submit
+`M50_SPECTRA_JOB=ID sbatch --gres=gpu:0 --dependency=afterany:ID scripts/collect_m50_conservative_spectra.sh`
+with appropriate CPU resource/log options to collect only these results,
+logs, and missing-artifact manifest. Output
+/scratch/coop/theret/m50_conservative_spectra_ID_TIMESTAMP.zip.
+No raw tensor/checkpoint payload. Tests: test_m50_conservative_spectra.py.
+Target data execution pending.

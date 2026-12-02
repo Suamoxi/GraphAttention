@@ -1184,3 +1184,16 @@ no projection/prior or sampler change. Fewer supervised nodes alter
 gradient variance; exact core parity is a numerical qualification, not
 evidence of statistical equivalence or successful covariance learning.
 See M47_12_PRECISION_AND_PARTITION_TRAINING.md.
+
+
+### M50 conservative-variable spectral report supplement
+
+Apply the established Parseval identity to spatially centered conservative
+variables on the common unique HIT cube. Evaluate saved M49 and M51
+populations without changing the model, generation path, global means,
+or data split. Use full-cube scalar shell power (absolute and
+variance-normalized), so that the complete nonzero spectrum accounts
+for each variable's within-realization variance. Unlike kinetic-energy
+spectra, these powers are not specific kinetic energy and do not involve
+division by density or a solenoidal projection. See
+M50_AMPLITUDE_DIAGNOSTICS.md for protocol and limitations.

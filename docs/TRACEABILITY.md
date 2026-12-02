@@ -1995,3 +1995,16 @@ unchanged) and highest PyTorch matmul precision/TF32-disabled (original
 both modes and exact production math-mode restoration. Tests exercise
 failure and restoration; Grace execution pending. The 2e-3 budget is an
 explicit post-observation adjustment; no training procedure changed.
+
+
+### M50 conservative-variable shell spectra
+
+Read-only diagnostic in scripts/m50_conservative_spectra.py, reusing
+M50's Cartesian canonicalization, split and report validation. Launcher
+scripts/slurm/m50_conservative_spectra.slurm; compact failure-aware collector
+scripts/collect_m50_conservative_spectra.sh. Reference tests:
+tests/unit/test_m50_conservative_spectra.py (Parseval, single mode,
+Nyquist corner, constants, sample weighting, translation and channel
+scaling). Numerical convention and report protocol in
+NUMERICAL_CONVENTIONS.md and M50_AMPLITUDE_DIAGNOSTICS.md. No training
+or generation changes; target execution pending.

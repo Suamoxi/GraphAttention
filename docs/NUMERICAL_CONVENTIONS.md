@@ -736,3 +736,18 @@ allclose. All checks and exact restoration of the production flags
 are required; no training precision change. The revised production
 threshold is a disclosed post-observation screening criterion, not
 evidence of equivalence. See the M47.12 protocol for observed failures.
+
+
+### M50 conservative-variable full-cube spectra
+
+FP64 spatial centering and orthonormal FFT on the unique isotropic HIT
+cube. Shell j contains integer Fourier vectors of norm in [j-0.5,j+0.5),
+excluding k=0. Power is the sum of squared Fourier amplitudes divided by
+the unique-node count. Include the Nyquist planes and corners; no bin
+occupancy or width normalization. Per-channel, per-snapshot Parseval
+closure to relative tolerance 1e-10 (zero variance requires exact zero).
+This is a distinct diagnostic from the historical velocity kinetic-energy
+spectrum. Population normalization divides mean shell power by mean
+variance; a separate equal-snapshot shape excludes exactly constant
+channels and reports the valid count. Both use physically nondimensional,
+not statistically standardized, conservative variables.
