@@ -263,9 +263,13 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
         )
 
     def require_legacy_partition_execution(self):
-        if self.modernization:
+        # The M41 executors add coordinate_projection unconditionally. They
+        # are therefore incompatible with relative-only A0 as well as with
+        # QK-Norm/RoPE/relative-bias/SwiGLU options until separately qualified.
+        if self.modernization or not self.use_absolute_coordinate_embedding:
             raise NotImplementedError(
-                "Modernized DiNAT supports standard forward only until partition parity is qualified"
+                "M41 partition execution is unqualified for relative-only or "
+                "modernized DiNAT; use standard forward"
             )
 
     def _attention_edges_with_optional_self(
