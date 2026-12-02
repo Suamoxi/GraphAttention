@@ -30,6 +30,11 @@ BIND=(-B /scratch:/scratch)
 for mount in /archivenfs /archive2 /home; do
     if test -d "$mount"; then BIND+=(-B "$mount:$mount"); fi
 done
+# Hydra composition probe requires no data load and creates no training artifacts.
+singularity exec "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" \
+    "$IMAGE" "$PYTHON" -m scripts.train_generative --cfg job \
+    model=dinat_modern +generative=hit_3d_flow_matching \
+    > "$ROOT/qualification/hydra_${SLURM_JOB_ID}.yaml"
 # This does not mutate prior M49 experiments.
 singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" \
     "$IMAGE" "$PYTHON" -m pytest -q -ra \
