@@ -33,11 +33,16 @@ done
 # Hydra composition probe requires no data load and creates no training artifacts.
 singularity exec "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" \
     "$IMAGE" "$PYTHON" -m scripts.train_generative --cfg job \
-    model=dinat_modern +generative=hit_3d_flow_matching \
+    data=hit_3d_avbp 'data.snapshot_pattern=solut_hit_*.h5' \
+    +data.periodic_endpoint_policy=periodic_quotient \
+    geometry=dinat_exact2 model=dinat_modern task=hit_flow_matching optimizer=adamw \
+    +generative=hit_3d_flow_matching model.sparse_attention_backend=torch_sparse_triton \
+    model.hidden_dim=128 model.num_heads=4 model.num_layers=10 \
+    generative.batch_size=8 generative.gradient_accumulation_steps=2 \
     > "$ROOT/qualification/hydra_${SLURM_JOB_ID}.yaml"
 # This does not mutate prior M49 experiments.
 singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" \
-    "$IMAGE" "$PYTHON" -m pytest -q -ra \
+    "$IMAGE" "$PYTHON" -m pytest -v -ra \
     tests/unit/test_dinat_modern.py \
     tests/unit/test_dinat_dit.py \
     tests/unit/test_m49_relative_only.py \
