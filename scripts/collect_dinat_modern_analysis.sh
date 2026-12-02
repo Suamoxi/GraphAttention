@@ -21,7 +21,7 @@ def command(args):
     except OSError as exc:
         return str(exc)
 allowed = (".txt", ".json", ".json.gz", ".csv", ".yaml", ".yml", ".out", ".err", ".png", ".pdf", ".npz")
-with zipfile.ZipFile(dest, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+with zipfile.ZipFile(dest, "x", compression=zipfile.ZIP_DEFLATED) as z:
     for name, args in (
         ("git_head", ["git", "rev-parse", "HEAD"]),
         ("git_status", ["git", "status", "--short", "--branch"]),
