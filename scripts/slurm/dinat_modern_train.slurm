@@ -35,10 +35,8 @@ mkdir -p "$TRAIN_ROOT"
 exec 9>"$TRAIN_ROOT/$RUN_NAME.lock"
 flock -n 9 || { echo "Run already has a writer"; exit 2; }
 test ! -e "$RUN" || { echo "Existing run: $RUN. Refusing overwrite/resume"; exit 2; }
-BIND=(-B /scratch:/scratch)
-for mount in /archivenfs /archive2 /home; do
-    if test -d "$mount"; then BIND+=(-B "$mount:$mount"); fi
-done
+source "$REPO/scripts/slurm/dinat_modern_container.sh"
+dinat_modern_verify_container_git
 printf 'arm=%s sha=%s run=%s qualification=%s\n' "$ARM" "$(git rev-parse HEAD)" "$RUN" "$REPORT"
 singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" --env OMP_NUM_THREADS=4 \
     "$IMAGE" "$PYTHON" -u -m scripts.dinat_modern_campaign train \

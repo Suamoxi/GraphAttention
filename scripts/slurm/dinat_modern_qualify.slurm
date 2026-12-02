@@ -26,10 +26,8 @@ printf 'git_sha=%s\n' "$(git rev-parse HEAD)"
 printf 'git_common_dir=%s\n' "$(git rev-parse --git-common-dir)"
 printf 'container=%s python=%s\n' "$IMAGE" "$PYTHON"
 nvidia-smi
-BIND=(-B /scratch:/scratch)
-for mount in /archivenfs /archive2 /home; do
-    if test -d "$mount"; then BIND+=(-B "$mount:$mount"); fi
-done
+source "$REPO/scripts/slurm/dinat_modern_container.sh"
+dinat_modern_verify_container_git
 # Hydra composition probe requires no data load and creates no training artifacts.
 singularity exec "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" \
     "$IMAGE" "$PYTHON" -m scripts.train_generative --cfg job \

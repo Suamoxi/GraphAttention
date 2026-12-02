@@ -26,10 +26,8 @@ test -z "$(git status --porcelain)"
 test -f .git
 RUN="$ROOT/training/dinat_modern_a${IDX}_periodic_fp32_h128_l10_h4_b8_a2_seed42_blocked50"
 test -s "$RUN/$(printf 'epoch_%04d.pt' "$EPOCH")"
-BIND=(-B /scratch:/scratch)
-for mount in /archivenfs /archive2 /home; do
-    if test -d "$mount"; then BIND+=(-B "$mount:$mount"); fi
-done
+source "$REPO/scripts/slurm/dinat_modern_container.sh"
+dinat_modern_verify_container_git
 printf 'arm=a%s epoch=%s sha=%s\n' "$IDX" "$EPOCH" "$(git rev-parse HEAD)"
 singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" \
     "$IMAGE" "$PYTHON" -u -m scripts.evaluate_m49_generation \

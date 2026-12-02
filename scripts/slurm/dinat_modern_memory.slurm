@@ -26,10 +26,8 @@ mkdir -p "$ROOT/qualification"
 REPORT="$ROOT/qualification/memory_${SLURM_ARRAY_JOB_ID}_a${IDX}.json"
 printf 'arm=a%s git_sha=%s report=%s\n' "$IDX" "$(git rev-parse HEAD)" "$REPORT"
 nvidia-smi
-BIND=(-B /scratch:/scratch)
-for mount in /archivenfs /archive2 /home; do
-    if test -d "$mount"; then BIND+=(-B "$mount:$mount"); fi
-done
+source "$REPO/scripts/slurm/dinat_modern_container.sh"
+dinat_modern_verify_container_git
 singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" --env OMP_NUM_THREADS=4 \
     "$IMAGE" "$PYTHON" -u -m scripts.dinat_modern_campaign benchmark \
     --arm "a$IDX" --reference-run "$REF" --output "$REPORT"

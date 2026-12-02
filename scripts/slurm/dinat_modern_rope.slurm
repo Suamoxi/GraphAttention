@@ -24,10 +24,8 @@ test -x "$PYTHON"
 mkdir -p "$ROOT/rope"
 REPORT="$ROOT/rope/periodic_mesh_scales_${SLURM_JOB_ID}.json"
 printf 'git_sha=%s\nreference=%s\n' "$(git rev-parse HEAD)" "$REF"
-BIND=(-B /scratch:/scratch)
-for mount in /archivenfs /archive2 /home; do
-    if test -d "$mount"; then BIND+=(-B "$mount:$mount"); fi
-done
+source "$REPO/scripts/slurm/dinat_modern_container.sh"
+dinat_modern_verify_container_git
 singularity exec "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" --env OMP_NUM_THREADS=4 --env MKL_NUM_THREADS=4 \
     "$IMAGE" "$PYTHON" -u -m scripts.dinat_modern_rope_statistics \
     --reference-run "$REF" --output "$REPORT"

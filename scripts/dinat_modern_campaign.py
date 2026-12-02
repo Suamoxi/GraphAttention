@@ -86,7 +86,7 @@ def runtime():
     value = collect_runtime_provenance()
     if (value["git"]["branch"] != "dinat-modernization"
             or value["git"]["dirty"] is not False or not value["git"]["sha"]):
-        raise ValueError("use a clean dinat-modernization worktree")
+        raise ValueError(f"use a clean dinat-modernization worktree; observed Git provenance: {value['git']!r}")
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA qualification required")
     return value
