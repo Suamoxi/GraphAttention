@@ -25,12 +25,18 @@ cd "$REPO"
 [[ "$(git symbolic-ref --short HEAD)" == main && -z "$(git status --porcelain)" ]] || { echo "Use clean main"; exit 2; }
 BIND=(-B /home -B /scratch -B /gpfs-calypso/scratch:/gpfs-calypso/scratch)
 test "$(singularity exec "${BIND[@]}" "$IMAGE" git -C "$REPO" rev-parse HEAD)" = "$(git rev-parse HEAD)"
-run() { singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" --env OMP_NUM_THREADS=4 --env OPENBLAS_NUM_THREADS=4 "$IMAGE" "$PYTHON" "$@"; }
+CACHE_ARGS=()
+if [[ "$VARIANT" == bias_flex ]]; then
+    CACHE="$ROOT/compiler_cache/job_${SLURM_ARRAY_JOB_ID:-$SLURM_JOB_ID}_$I"
+    mkdir -p "$CACHE/inductor" "$CACHE/triton"
+    CACHE_ARGS=(--env "TORCHINDUCTOR_CACHE_DIR=$CACHE/inductor" --env "TRITON_CACHE_DIR=$CACHE/triton")
+fi
+run() { singularity exec --nv "${BIND[@]}" "${CACHE_ARGS[@]}" --env "PYTHONPATH=$REPO/src:$REPO" --env OMP_NUM_THREADS=4 --env OPENBLAS_NUM_THREADS=4 "$IMAGE" "$PYTHON" "$@"; }
 run -c 'import sys,torch; print("Python",sys.version,"PyTorch",torch.__version__,"CUDA",torch.version.cuda,flush=True)'
 if [[ "$PHASE" == benchmark ]]; then
     run -m pytest -q tests/unit/test_m49_periodic_full_dit.py -k 'not flex_cuda'
     if [[ "$VARIANT" == bias_flex ]]; then
-        run -m pytest -q tests/unit/test_m49_periodic_full_dit.py -k flex_cuda
+        run -m pytest -q -rA tests/unit/test_m49_periodic_full_dit.py -k flex_cuda
     fi
     run -u -m scripts.m49_periodic_full --control "$CONTROL" --root "$ROOT" --variant "$VARIANT" \
         --output "$ROOT/benchmarks/job_${SLURM_ARRAY_JOB_ID}_$I.json"

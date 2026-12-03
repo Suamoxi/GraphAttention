@@ -16,6 +16,7 @@ from torch.utils.checkpoint import checkpoint
 
 from graph_attention.geometry.periodic_lattice import (
     periodic_lattice, minimum_image_table, pair_displacement_indices, periodic_rope_phases,
+    canonical_lattice_order, canonical_displacement_index,
 )
 from .dit_common import _BaseDiTGraphTransformer, _validate_packed_batch_index
 from .full_dit import FullDiTMultiheadAttention
@@ -39,21 +40,35 @@ def apply_periodic_rope(q: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -
 def _compiled_flex():
     # Lazy import: older runtimes and RoPE do not need FlexAttention.
     from torch.nn.attention.flex_attention import flex_attention
-    return torch.compile(flex_attention, dynamic=False)
+    return torch.compile(flex_attention, dynamic=False, fullgraph=True)
 
 
-def relative_attention_flex(q, k, v, table, lattice, side, scale):
-    """Fused score lookup; requires actual captured trainable-buffer backward."""
+def relative_attention_flex(q, k, v, table, lattice, side, scale, *, ordering=None):
+    """Fused score lookup with canonical node order and a trainable bias table."""
     if not q.is_cuda:
         raise ValueError("FlexAttention periodic bias is qualified on CUDA only")
 
-    def score_mod(score, b, h, qi, ki):
-        dx = (lattice[b, ki, 0] - lattice[b, qi, 0]) % side
-        dy = (lattice[b, ki, 1] - lattice[b, qi, 1]) % side
-        dz = (lattice[b, ki, 2] - lattice[b, qi, 2]) % side
-        return score + table[h, (dx * side + dy) * side + dz]
+    # The NVIDIA PyTorch 2.7 build only rewrites score_mod indexing when
+    # ALL indices are tensors. Mixed lattice[b, ki, 0] indexing caused a
+    # fake-tensor scalar extraction during the joint forward/backward trace.
+    # Canonicalize outside the compiled kernel and use integer arithmetic
+    # instead of six per-score coordinate lookups. Preserve native ordering
+    # in the model interface, including for different exporter permutations.
+    order, restore = canonical_lattice_order(lattice, side) if ordering is None else ordering
 
-    return _compiled_flex()(q, k, v, score_mod=score_mod, scale=scale)
+    def permute_nodes(x, permutation):
+        return x.gather(2, permutation[:, None, :, None].expand_as(x))
+
+    q, k, v = (permute_nodes(x, order) for x in (q, k, v))
+
+    def score_mod(score, b, h, qi, ki):
+        index = canonical_displacement_index(qi, ki, side)
+        # Keep both indices as scalar tensors. This uses FlexAttention's
+        # own learnable-buffer indexing/backward transformation.
+        return score + table[h, index]
+
+    attended = _compiled_flex()(q, k, v, score_mod=score_mod, scale=scale)
+    return permute_nodes(attended, restore)
 
 
 def relative_attention_tiled(q, k, v, table, lattice, side, scale, chunk):
@@ -115,7 +130,7 @@ class PeriodicFullDiTAttention(FullDiTMultiheadAttention):
                                 parameter=self.qkv.weight, allow_autocast=True)
         outputs = []
         start = 0
-        for lattice, side, geometry in periodic_groups:
+        for lattice, side, geometry, ordering in periodic_groups:
             b, n, _ = lattice.shape
             stop = start + b*n
             dense = inputs[start:stop].reshape(b, n, self.hidden_dim)
@@ -131,7 +146,8 @@ class PeriodicFullDiTAttention(FullDiTMultiheadAttention):
                 # this side/period. Each layer has its own learned MLP.
                 table = self.geometry_mlp(geometry).T.contiguous()
                 if self.relative_bias_backend == "flex":
-                    attended = relative_attention_flex(q, k, v, table, lattice, side, self.scale)
+                    attended = relative_attention_flex(
+                        q, k, v, table, lattice, side, self.scale, ordering=ordering)
                 else:
                     attended = relative_attention_tiled(
                         q, k, v, table, lattice, side, self.scale, self.bias_query_chunk_size)
@@ -181,11 +197,14 @@ class PeriodicFullDiTGraphTransformer(_BaseDiTGraphTransformer):
         for b, n in sizes:
             stop = start + b*n
             lattice, side = periodic_lattice(coords[start:stop].reshape(b, n, 3), length)
+            ordering = None
             if self.positional_encoding == "rope":
                 geometry = periodic_rope_phases(lattice, side, self.rope_harmonics, dtype=coords.dtype)
             else:
                 geometry = minimum_image_table(side, length, device=coords.device, dtype=coords.dtype)
-            groups.append((lattice, side, geometry))
+                if self.relative_bias_backend == "flex":
+                    ordering = canonical_lattice_order(lattice, side)
+            groups.append((lattice, side, geometry, ordering))
             start = stop
         return tuple(groups)
 

@@ -28,6 +28,27 @@ def periodic_lattice(coords: torch.Tensor, length: float) -> tuple[torch.Tensor,
     return ijk, side
 
 
+def canonical_lattice_order(lattice: torch.Tensor, side: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """Gather into Cartesian order, then restore native order.
+
+    Input is the integer lattice already qualified by periodic_lattice.
+    Both maps are coordinate-derived; ids are a bijection in each graph.
+    """
+    ids = (lattice[..., 0] * side + lattice[..., 1]) * side + lattice[..., 2]
+    native = torch.arange(ids.shape[1], device=ids.device).expand_as(ids)
+    order = torch.empty_like(ids).scatter_(1, ids, native)
+    return order, ids
+
+
+def canonical_displacement_index(qi: torch.Tensor, ki: torch.Tensor, side: int) -> torch.Tensor:
+    """Minimum-image table index for canonical Cartesian query/key indices."""
+    plane = side * side
+    dx = (ki // plane - qi // plane).remainder(side)
+    dy = (ki // side - qi // side).remainder(side)
+    dz = (ki - qi).remainder(side)
+    return (dx * side + dy) * side + dz
+
+
 def minimum_image_table(side: int, length: float, *, device, dtype) -> torch.Tensor:
     """One row for every integer source-minus-query displacement modulo side."""
     a = torch.arange(side, device=device)

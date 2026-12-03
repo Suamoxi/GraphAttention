@@ -78,3 +78,30 @@ output and gradients, CUDA Flex vs tiled output/gradients, periodic
 translation, consistent renumbering, unequal packed graphs, shared
 initialization, and actual FM train/sample interface. GPU qualification
 and scientific outcome pending.
+
+
+## FlexAttention debugging: Grace job 527207_0
+
+The first CUDA test failed before the real-mesh benchmark in
+PyTorch 2.7.0a0+7c8ec84dab.nv25.03: the score modification mixed scalar
+tensor indices with a Python integer axis index, producing
+aten._local_scalar_dense in the fake-tensor joint graph trace. The upstream
+7c8ec84dab implementation of TransformGetItemToIndex rewrites only
+all-tensor indexing; learnable bias tests are present in that revision.
+
+The corrected Flex-only execution derives canonical Cartesian permutations
+from the qualified integer geometry once per network forward. Q, K, V are
+gathered into canonical order and the attention result restored to native
+order. A score_mod uses modular integer arithmetic on flattened attention
+indices and a single all-tensor lookup of the same differentiable table.
+Compilation uses fullgraph=True, with no silent eager or dense fallback.
+The minimum-image equation, trainable parameters, initialization, RoPE and
+tiled paths are unchanged. Permuting reductions may alter roundoff.
+
+Qualification: exhaustive integer-index and permutation parity on small
+odd/even cubes, fixed-bias CUDA Q/K/V backward, trainable-bias CUDA backward
+on 4^3 and 8^3 nodes (4 heads, 32 channels/head), compared against the
+unchanged tiled reference with the existing tolerances. The latter tests
+must produce nonzero bias gradients. The target benchmark runs only if
+these tests pass. Inductor and Triton caches for this arm live on scratch.
+CUDA support and throughput remain unverified until the new job runs.

@@ -761,3 +761,13 @@ No full-size CUDA math fallback for RoPE. CPU FP64 dense/tiled gradient
 reference and CUDA FP32 Flex/tiled gate (rtol 3e-3, atol 3e-4). The
 historical training precision and adaLN initialization remain unchanged.
 See M49_PERIODIC_FULL_DIT.md.
+
+
+### M49 periodic Full DiT: FlexAttention index tracing correction
+The Flex-only path gathers into coordinate-derived canonical lattice
+order, computes the same source-minus-query modulo-side table indices
+arithmetically, and restores native output order. This does not change
+the attention equation or parameters; floating-point reduction order may
+change. The fullgraph compiler gate and fixed/learned CUDA bias tests
+retain rtol 3e-3 and atol 3e-4 against the tiled FP32 reference. No dense
+fallback or bias-gradient detachment is permitted.

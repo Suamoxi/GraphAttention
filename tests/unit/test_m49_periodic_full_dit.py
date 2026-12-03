@@ -7,6 +7,7 @@ from omegaconf import OmegaConf
 
 from graph_attention.geometry.periodic_lattice import (
     periodic_lattice, minimum_image_table, pair_displacement_indices, periodic_rope_phases,
+    canonical_lattice_order, canonical_displacement_index,
 )
 from graph_attention.geometry.relative import edge_relative_displacement
 from graph_attention.models.periodic_full_dit import (
@@ -39,6 +40,23 @@ def test_lattice_coordinate_order_and_minimum_image():
         periodic_lattice(bad[None], 4.)
 
 
+@pytest.mark.parametrize("side", [3, 4, 5, 8])
+def test_canonical_flex_displacement_indices(side):
+    # Every pair on odd/even cubes, independently shuffled graph order.
+    torch.manual_seed(17)
+    xyz = cube(side).long()
+    n = len(xyz)
+    lattice = torch.stack([xyz[torch.randperm(n)] for _ in range(2)])
+    order, restore = canonical_lattice_order(lattice, side)
+    canonical = lattice.gather(1, order[..., None].expand_as(lattice))
+    assert torch.equal(canonical, xyz.expand_as(lattice))
+    assert torch.equal(canonical.gather(1, restore[..., None].expand_as(lattice)), lattice)
+    nodes = torch.arange(n)
+    index = canonical_displacement_index(nodes[:, None], nodes[None, :], side)
+    native = pair_displacement_indices(lattice, lattice, side)
+    assert torch.equal(index[restore[:, :, None], restore[:, None, :]], native)
+
+
 def test_rope_relative_rotations_and_unrotated_channels():
     torch.manual_seed(42)
     xyz = cube(4).long()[None]
@@ -55,22 +73,25 @@ def test_rope_relative_rotations_and_unrotated_channels():
         periodic_rope_phases(xyz, 4, (2,), dtype=q.dtype)
 
 
-def _bias_case(device, dtype, heads=2, head_dim=8):
+def _bias_case(device, dtype, heads=2, head_dim=8, side=4):
     torch.manual_seed(17)
-    xyz = cube(4, device=device).long()
-    lattice = torch.stack((xyz, xyz[torch.randperm(len(xyz), device=device)]))
-    tensors = [torch.randn(2, heads, 64, head_dim, device=device, dtype=dtype) for _ in range(3)]
-    tensors.append(torch.randn(heads, 64, device=device, dtype=dtype)*.1)
+    xyz = cube(side, device=device).long()
+    n = len(xyz)
+    lattice = torch.stack([xyz[torch.randperm(n, device=device)] for _ in range(2)])
+    tensors = [torch.randn(2, heads, n, head_dim, device=device, dtype=dtype) for _ in range(3)]
+    tensors.append(torch.randn(heads, n, device=device, dtype=dtype)*.1)
     weight = torch.randn_like(tensors[0])
     return lattice, tensors, weight
 
 
-def _output_grads(op, tensors, weight):
-    x = [v.detach().clone().requires_grad_(True) for v in tensors]
+def _output_grads(op, tensors, weight, *, trainable_bias=True):
+    x = [v.detach().clone().requires_grad_(i < 3 or trainable_bias)
+         for i, v in enumerate(tensors)]
     out = op(*x)
-    grads = torch.autograd.grad((out*weight).sum(), x)
+    grads = torch.autograd.grad((out*weight).sum(), [v for v in x if v.requires_grad])
     assert all(torch.isfinite(g).all() for g in grads)
-    assert grads[-1].abs().max() > 0
+    if trainable_bias:
+        assert grads[-1].abs().max() > 0
     return (out.detach(), *[g.detach() for g in grads])
 
 
@@ -91,16 +112,23 @@ def test_tiled_relative_bias_forward_and_backward():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires actual target CUDA FlexAttention")
-def test_flex_cuda_trainable_bias_backward():
-    lattice, tensors, weight = _bias_case("cuda", torch.float32, heads=4, head_dim=32)
+@pytest.mark.parametrize("side,trainable_bias", [(4, False), (4, True), (8, True)],
+                         ids=["fixed_bias", "learned_bias", "learned_bias_multitile"])
+def test_flex_cuda_bias_backward(side, trainable_bias):
+    # Fixed bias isolates kernel tracing/QKV backward from captured-buffer
+    # gradient support. The multitile case exercises shared-bias accumulation.
+    lattice, tensors, weight = _bias_case(
+        "cuda", torch.float32, heads=4, head_dim=32, side=side)
     scale = 1/math.sqrt(32)
     old_precision = torch.get_float32_matmul_precision()
     try:
         torch.set_float32_matmul_precision("highest")
         expected = _output_grads(lambda q,k,v,b: relative_attention_tiled(
-            q,k,v,b,lattice,4,scale,32), tensors, weight)
+            q,k,v,b,lattice,side,32), tensors, weight, trainable_bias=trainable_bias)
+        ordering = canonical_lattice_order(lattice, side)
         actual = _output_grads(lambda q,k,v,b: relative_attention_flex(
-            q,k,v,b,lattice,4,scale), tensors, weight)
+            q,k,v,b,lattice,side,scale,ordering=ordering), tensors, weight,
+            trainable_bias=trainable_bias)
         for a,b in zip(actual, expected):
             torch.testing.assert_close(a,b,rtol=3e-3,atol=3e-4)
     finally:
