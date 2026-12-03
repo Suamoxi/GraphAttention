@@ -4,7 +4,7 @@
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=4
 #SBATCH --time=12:00:00
-#SBATCH --array=0-6%1
+#SBATCH --array=0-7%1
 #SBATCH --output=/scratch/coop/theret/GraphAttention_runs/%x_%A_%a.out
 #SBATCH --error=/scratch/coop/theret/GraphAttention_runs/%x_%A_%a.err
 set -euo pipefail
@@ -15,9 +15,9 @@ REF=${DINAT_MODERN_REFERENCE_RUN:-/scratch/coop/theret/GraphAttention_runs/m49/t
 IMAGE=${DINAT_MODERN_IMAGE:-/softs/local_arm/singularity/images/pyg25.03.sif}
 PYTHON=${DINAT_MODERN_PYTHON:-/scratch/coop/theret/avbpML_env/bin/python3}
 EPOCHS=${DINAT_MODERN_EPOCHS:-25}
-IDX=${SLURM_ARRAY_TASK_ID:?Submit with sbatch --array=0-6}
+IDX=${SLURM_ARRAY_TASK_ID:?Submit with sbatch --array=0-7}
 MEMORY_JOB=${DINAT_MODERN_MEMORY_JOB:?Specify the completed memory qualification array job ID}
-[[ "$IDX" =~ ^[0-6]$ && "$MEMORY_JOB" =~ ^[0-9]+$ ]]
+[[ "$IDX" =~ ^[0-7]$ && "$MEMORY_JOB" =~ ^[0-9]+$ ]]
 [[ "$EPOCHS" =~ ^[1-9][0-9]{0,3}$ ]] && (( EPOCHS <= 1000 ))
 cd "$REPO"
 test "$(git branch --show-current)" = dinat-modernization

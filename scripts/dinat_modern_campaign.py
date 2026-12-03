@@ -31,7 +31,9 @@ ARMS = {
     "a4": (True, .5, "distance", "gelu"),
     "a5": (True, 0., "fourier", "gelu"),
     "a6": (True, .5, "distance", "swiglu"),
+    "a7": (False, .5, "displacement", "gelu"),
 }
+TETRAHEDRAL_SCALES = ((2, 3), (2, 4), (3, 4), (2, 4))
 BATCH, ACCUMULATION = 8, 2
 
 
@@ -79,6 +81,9 @@ def model_config(cfg, arm):
     model.positional_wavelengths = list(WAVELENGTHS)
     model.relative_bias_mode = bias
     model.ffn_type = ffn
+    if arm == "a7":
+        model.rope_direction_scheme = "tetrahedral"
+        model.rope_periodic_mode_scales = [list(row) for row in TETRAHEDRAL_SCALES]
     return model
 
 
@@ -103,7 +108,9 @@ def benchmark(args):
         reference_run=str(args.reference_run.resolve()),
         reference_sha256=fingerprints,
         model=OmegaConf.to_container(model, resolve=True),
-        wavelength_source="periodic_mesh_scales_526456.json",
+        wavelength_source=("unit-box tetrahedral mode scales, matched to "
+                           "periodic_mesh_scales_526456.json"
+                           if args.arm == "a7" else "periodic_mesh_scales_526456.json"),
         effective_batch=BATCH*ACCUMULATION, gpu_total_gib=total,
         memory_gate=dict(allocated_fraction=.85, reserved_fraction=.90),
         train_ids=manifest["train_ids"][:BATCH*ACCUMULATION],
@@ -203,8 +210,8 @@ def main():
     if args.command == "benchmark":
         benchmark(args)
     else:
-        if not 1 <= args.epochs <= 1000:
-            parser.error("epochs must be in [1,1000]")
+        if not 1 <= args.epochs <= 1000 or args.epochs % 25:
+            parser.error("epochs must be a positive multiple of 25, up to 1000")
         train(args)
 
 

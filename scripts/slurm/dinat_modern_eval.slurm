@@ -5,7 +5,7 @@
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
 #SBATCH --time=03:00:00
-#SBATCH --array=0-6%1
+#SBATCH --array=0-7%1
 #SBATCH --output=/scratch/coop/theret/GraphAttention_runs/%x_%A_%a.out
 #SBATCH --error=/scratch/coop/theret/GraphAttention_runs/%x_%A_%a.err
 set -euo pipefail
@@ -16,8 +16,8 @@ IMAGE=${DINAT_MODERN_IMAGE:-/softs/local_arm/singularity/images/pyg25.03.sif}
 PYTHON=${DINAT_MODERN_PYTHON:-/scratch/coop/theret/avbpML_env/bin/python3}
 EPOCH=${DINAT_MODERN_EVAL_EPOCH:-25}
 STEPS=${DINAT_MODERN_EVAL_STEPS:-50}
-IDX=${SLURM_ARRAY_TASK_ID:?Submit with sbatch --array=0-6}
-test "$IDX" -ge 0 && test "$IDX" -le 6
+IDX=${SLURM_ARRAY_TASK_ID:?Submit with sbatch --array=0-7}
+test "$IDX" -ge 0 && test "$IDX" -le 7
 case "$STEPS" in 50|100|200) ;; *) echo "Unsupported steps"; exit 2;; esac
 [[ "$EPOCH" =~ ^[1-9][0-9]{0,3}$ ]] && (( EPOCH <= 1000 ))
 cd "$REPO"

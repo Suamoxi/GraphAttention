@@ -190,3 +190,35 @@ The existing native Linux ZIP collector includes all qualification JSON
 reports, logs and evaluation metrics without collecting checkpoint tensors.
 No M41 execution changes, physical-improvement claims, or large-mesh
 generalization claims follow from the small-graph qualification.
+
+
+## A7: tetrahedral RoPE and longer training
+
+The A0-A6 campaign is retained. The next controlled comparison is cumulative
+100 epochs, with checkpoints every 25 epochs. A7 differs from A2 only in
+rotary wavevector construction. The four complete simplex directions are
+(1,1,1), (1,-1,-1), (-1,1,-1), (-1,-1,1). With 8 rotary pairs per head,
+two four-pair shells fit in each head. Head shell scales are [2,3], [2,4],
+[3,4], [2,4]. The new explicit model keys are:
+
+    rope_direction_scheme: tetrahedral
+    rope_periodic_mode_scales: [[2,3], [2,4], [3,4], [2,4]]
+
+The scales p label reciprocal-lattice modes of the unit nondimensional
+reference box; stored physical wavevectors are 2*pi*p times the signed
+tetrahedral directions. On an open mesh they are used directly. On a
+different periodic cubic box length L*, the physical frequencies are
+snapped to integer modes round(p*L*), with a complete p'=1 shell if rounding
+would otherwise select zero. This preserves tetrahedral balance and exact
+periodicity, but may duplicate shells on a small box. It does not impose
+rotation-equivariance or generalize the physical receptive field.
+The original mixed path, old state-dict keys, and metadata remain unchanged.
+
+Do not update the worktree while any modernization job is running or queued.
+After updating, run the numerical qualification and requalify memory for
+all eight arms on the new revision. Resume A0-A6 with the explicit resume
+launcher and current memory report. It accepts their two reviewed historical
+checkpoint revisions; A7 must start from the controlled initialization with
+the train launcher. The strict runner records any change of revision on
+resume. Use matched Heun-50 evaluations at epochs 25 and 100. Collect the
+logs, reports and metrics using the existing native Linux ZIP collector.

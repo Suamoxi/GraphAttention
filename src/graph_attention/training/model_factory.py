@@ -293,11 +293,15 @@ def _instantiate_matched_dit(
         positional_wavelengths=tuple(model_cfg.get("positional_wavelengths", (0.05, 0.2, 0.8))),
         relative_bias_mode=str(model_cfg.get("relative_bias_mode", "displacement")),
         ffn_type=str(model_cfg.get("ffn_type", "gelu")),
+        rope_direction_scheme=str(model_cfg.get("rope_direction_scheme", "mixed")),
+        rope_periodic_mode_scales=model_cfg.get("rope_periodic_mode_scales", None),
     )
     if (
         modern_options["qk_norm"] or modern_options["rope_fraction"]
         or modern_options["relative_bias_mode"] != "displacement"
         or modern_options["ffn_type"] != "gelu"
+        or modern_options["rope_direction_scheme"] != "mixed"
+        or modern_options["rope_periodic_mode_scales"] is not None
     ):
         torch.manual_seed(seed + 2)
         dinat_dit.configure_modernization(**modern_options)

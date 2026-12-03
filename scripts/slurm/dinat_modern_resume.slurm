@@ -4,7 +4,7 @@
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=4
 #SBATCH --time=12:00:00
-#SBATCH --array=0-6%2
+#SBATCH --array=0-7%2
 #SBATCH --output=/scratch/coop/theret/GraphAttention_runs/%x_%A_%a.out
 #SBATCH --error=/scratch/coop/theret/GraphAttention_runs/%x_%A_%a.err
 # Explicit continuation of the already qualified M49 periodic modernization campaign.
@@ -16,20 +16,15 @@ IMAGE=${DINAT_MODERN_IMAGE:-/softs/local_arm/singularity/images/pyg25.03.sif}
 PYTHON=${DINAT_MODERN_PYTHON:-/scratch/coop/theret/avbpML_env/bin/python3}
 EPOCHS=${DINAT_MODERN_EPOCHS:-25}
 IDX=${SLURM_ARRAY_TASK_ID:?Submit with sbatch --array}
-MEMORY_JOB=${DINAT_MODERN_MEMORY_JOB:?Specify the original memory qualification array ID}
-QUALIFIED_SHA=3b264c6a5eaf3fb07c3959a47b5ac89d19e55821
-[[ "$IDX" =~ ^[0-6]$ && "$MEMORY_JOB" =~ ^[0-9]+$ ]]
+MEMORY_JOB=${DINAT_MODERN_MEMORY_JOB:?Specify the current-revision memory qualification array ID}
+[[ "$IDX" =~ ^[0-7]$ && "$MEMORY_JOB" =~ ^[0-9]+$ ]]
 [[ "$EPOCHS" =~ ^[1-9][0-9]{0,3}$ ]] && (( EPOCHS <= 1000 && EPOCHS % 25 == 0 ))
 cd "$REPO"
 test "$(git branch --show-current)" = dinat-modernization
 test -z "$(git status --porcelain)"
-# Only this new launcher may differ from the qualified code revision.
-# No architecture, runner, data or configuration changes are waived.
-git merge-base --is-ancestor "$QUALIFIED_SHA" HEAD
-git diff --quiet "$QUALIFIED_SHA" HEAD -- . ':(exclude)scripts/slurm/dinat_modern_resume.slurm' || {
-    echo "Code differs from the qualified campaign; review before resuming" >&2
-    exit 2
-}
+# The current revision must be requalified. Existing A0-A6 checkpoints from
+# the two reviewed pre-A7 revisions can be continued without changing their
+# model configuration; the strict runner records revision boundaries.
 test -e "$IMAGE"
 test -x "$PYTHON"
 ARM="a$IDX"
@@ -48,7 +43,7 @@ source "$REPO/scripts/slurm/dinat_modern_container.sh"
 dinat_modern_verify_container_git
 printf 'resume_arm=%s target_epochs=%s run=%s qualification=%s\n' "$ARM" "$EPOCHS" "$RUN" "$REPORT"
 singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" --env OMP_NUM_THREADS=4 \
-    "$IMAGE" "$PYTHON" -u - "$RUN" "$EPOCHS" "$REPORT" "$ARM" "$QUALIFIED_SHA" <<'PY'
+    "$IMAGE" "$PYTHON" -u - "$RUN" "$EPOCHS" "$REPORT" "$ARM" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -57,27 +52,31 @@ import torch
 from omegaconf import OmegaConf
 
 from scripts.benchmark_m49_depth import choose_trial
-from scripts.dinat_modern_campaign import reference, runtime, BATCH, ACCUMULATION
+from scripts.dinat_modern_campaign import reference, runtime, model_config, BATCH, ACCUMULATION
 from scripts.train_generative import run_generative_training
 
 run = Path(sys.argv[1]).resolve()
 target = int(sys.argv[2])
 report = json.loads(Path(sys.argv[3]).read_text())
-arm, qualified_sha = sys.argv[4:6]
+arm = sys.argv[4]
+# A0-A6 use the unchanged mixed/default path; only A7 may select tetrahedra.
+legacy_shas = {
+    "3b264c6a5eaf3fb07c3959a47b5ac89d19e55821",
+    "4ed87d23cade9e4ecba9ef38dad434b5d74a4664",
+}
 cfg = OmegaConf.load(run / "resolved_config.yaml")
 current = runtime()
 measured = report["provenance"]
 total = torch.cuda.get_device_properties("cuda").total_memory / 1024**3
 reference_run = Path(report["reference_run"])
-_, manifest, _, hashes = reference(reference_run)
+source, manifest, _, hashes = reference(reference_run)
 if (report.get("protocol") != "dinat_modern_m49_periodic_memory_v1"
         or report.get("status") != "ok" or report.get("arm") != arm
-        or measured["git"] != {"sha": qualified_sha, "branch": "dinat-modernization", "dirty": False}
-        or current["runtime"] != measured["runtime"]
-        or current["hardware"] != measured["hardware"]
+        or measured != current
         or abs(total - report["gpu_total_gib"]) > 1e-6
         or report["reference_sha256"] != hashes
         or report["model"] != OmegaConf.to_container(cfg.model, resolve=True)
+        or report["model"] != OmegaConf.to_container(model_config(source, arm), resolve=True)
         or report["trial"]["microbatch"] != BATCH
         or report["trial"]["accumulation"] != ACCUMULATION
         or report["trial"]["activation_checkpointing"]
@@ -109,10 +108,13 @@ if (not 0 < completed < target
         or int(best["epoch"]) >= completed
         or (run / f"epoch_{target:04d}.pt").exists()):
     raise RuntimeError("Invalid or already completed epoch checkpoint; inspect before resuming")
+accepted_shas = {current["git"]["sha"]}
+if arm != "a7":
+    accepted_shas.update(legacy_shas)
 for checkpoint in (last, best):
     git = checkpoint["runtime_provenance"]["git"]
     if (git["branch"] != "dinat-modernization" or git["dirty"] is not False
-            or git["sha"] not in (qualified_sha, current["git"]["sha"])):
+            or git["sha"] not in accepted_shas):
         raise RuntimeError("Unexpected checkpoint revision; review continuation")
 print(f"RESUME_CHECKPOINT_OK completed_epochs={completed} global_step={last['global_step']} target={target}", flush=True)
 del last, best

@@ -5,7 +5,7 @@
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
 #SBATCH --time=01:00:00
-#SBATCH --array=0-6%1
+#SBATCH --array=0-7%1
 #SBATCH --output=/scratch/coop/theret/GraphAttention_runs/%x_%A_%a.out
 #SBATCH --error=/scratch/coop/theret/GraphAttention_runs/%x_%A_%a.err
 set -euo pipefail
@@ -16,7 +16,7 @@ REF=${DINAT_MODERN_REFERENCE_RUN:-/scratch/coop/theret/GraphAttention_runs/m49/t
 IMAGE=${DINAT_MODERN_IMAGE:-/softs/local_arm/singularity/images/pyg25.03.sif}
 PYTHON=${DINAT_MODERN_PYTHON:-/scratch/coop/theret/avbpML_env/bin/python3}
 IDX=${SLURM_ARRAY_TASK_ID:?Submit as an array}
-[[ "$IDX" =~ ^[0-6]$ ]]
+[[ "$IDX" =~ ^[0-7]$ ]]
 cd "$REPO"
 test "$(git branch --show-current)" = dinat-modernization
 test -z "$(git status --porcelain)"

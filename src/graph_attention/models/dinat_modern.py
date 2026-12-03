@@ -39,6 +39,9 @@ class ContinuousRoPE(nn.Module):
     def __init__(
         self, heads: int, head_dim: int, spatial_dim: int, fraction: float,
         wavelengths: Sequence[float],
+        *,
+        direction_scheme: str = "mixed",
+        periodic_mode_scales: Sequence[Sequence[int]] | None = None,
     ) -> None:
         super().__init__()
         if spatial_dim not in (2, 3):
@@ -49,6 +52,37 @@ class ContinuousRoPE(nn.Module):
         if not self.pairs:
             raise ValueError("rope_fraction must select at least one pair")
         wavelengths = validate_wavelengths(wavelengths)
+        if direction_scheme not in ("mixed", "tetrahedral"):
+            raise ValueError("invalid rope_direction_scheme")
+        self.direction_scheme = direction_scheme
+        if direction_scheme == "tetrahedral":
+            # A regular simplex in R^3. Each shell occupies four complex pairs.
+            # Integer scales refer to a UNIT nondimensional reference box.
+            # The stored wavevectors are physical nondimensional frequencies,
+            # independent of mesh spacing; periodic domains snap whole shells.
+            if spatial_dim != 3 or self.pairs % 4:
+                raise ValueError("tetrahedral RoPE requires 3D and complete four-pair shells")
+            if periodic_mode_scales is None or len(periodic_mode_scales) != heads:
+                raise ValueError("tetrahedral RoPE requires one scale sequence per head")
+            scales = tuple(tuple(row) for row in periodic_mode_scales)
+            if any(len(row) != self.pairs // 4 for row in scales) or any(
+                type(p) is not int or p < 1 for row in scales for p in row
+            ):
+                raise ValueError("tetrahedral scales must be positive integers, one per shell")
+            if any(len(set(row)) != len(row) for row in scales):
+                raise ValueError("tetrahedral shells within a head must have distinct scales")
+            tetrahedron = torch.tensor(
+                [(1, 1, 1), (1, -1, -1), (-1, 1, -1), (-1, -1, 1)],
+                dtype=torch.float64,
+            )
+            waves = torch.stack([
+                torch.cat([2 * pi * p * tetrahedron for p in row], dim=0)
+                for row in scales
+            ])
+            self.register_buffer("wavevectors", waves.float())
+            return
+        if periodic_mode_scales is not None:
+            raise ValueError("rope_periodic_mode_scales is only used by tetrahedral RoPE")
         directions = [(1, 0), (0, 1), (1, 1), (1, -1)] if spatial_dim == 2 else [
             (1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0), (1, 0, 1),
             (0, 1, 1), (1, -1, 0), (1, 0, -1), (0, 1, -1),
@@ -73,9 +107,14 @@ class ContinuousRoPE(nn.Module):
                 raise ValueError("periodic_length must be finite and positive")
             fundamental = 2 * pi / length
             modes = (waves / fundamental).round()
-            # Prevent zero modes for wavelengths exceeding the domain size.
-            axis = waves.abs().argmax(dim=-1, keepdim=True)
-            fallback = torch.zeros_like(modes).scatter_(-1, axis, waves.gather(-1, axis).sign())
+            # Preserve the historical mixed-mode fallback exactly. Tetrahedral
+            # shells instead use the smallest complete tetrahedron if snapping
+            # would erase an entire shell (e.g. on a smaller physical box).
+            if self.direction_scheme == "tetrahedral":
+                fallback = waves.sign()
+            else:
+                axis = waves.abs().argmax(dim=-1, keepdim=True)
+                fallback = torch.zeros_like(modes).scatter_(-1, axis, waves.gather(-1, axis).sign())
             modes = torch.where(modes.abs().sum(-1, keepdim=True) == 0, fallback, modes)
             waves, x = modes * fundamental, torch.remainder(x, length)
         with torch.autocast(device_type=coords.device.type, enabled=False):

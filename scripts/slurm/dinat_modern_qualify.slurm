@@ -38,10 +38,24 @@ singularity exec "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" \
     model.hidden_dim=128 model.num_heads=4 model.num_layers=10 \
     generative.batch_size=8 generative.gradient_accumulation_steps=2 \
     > "$ROOT/qualification/hydra_${SLURM_JOB_ID}.yaml"
+# Exercise explicit A7 Hydra composition independently of the default arm.
+singularity exec "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" \
+    "$IMAGE" "$PYTHON" -m scripts.train_generative --cfg job \
+    data=hit_3d_avbp 'data.snapshot_pattern=solut_hit_*.h5' \
+    +data.periodic_endpoint_policy=periodic_quotient \
+    geometry=dinat_exact2 model=dinat_modern task=hit_flow_matching optimizer=adamw \
+    +generative=hit_3d_flow_matching model.sparse_attention_backend=torch_sparse_triton \
+    model.hidden_dim=128 model.num_heads=4 model.num_layers=10 \
+    model.qk_norm=false model.rope_fraction=0.5 model.relative_bias_mode=displacement \
+    model.ffn_type=gelu model.rope_direction_scheme=tetrahedral \
+    'model.rope_periodic_mode_scales=[[2,3],[2,4],[3,4],[2,4]]' \
+    generative.batch_size=8 generative.gradient_accumulation_steps=2 \
+    > "$ROOT/qualification/hydra_a7_${SLURM_JOB_ID}.yaml"
 # This does not mutate prior M49 experiments.
 singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" \
     "$IMAGE" "$PYTHON" -m pytest -v -ra \
     tests/unit/test_dinat_modern.py \
+    tests/unit/test_dinat_tetrahedral.py \
     tests/unit/test_dinat_dit.py \
     tests/unit/test_m49_relative_only.py \
     tests/unit/test_m49_hop_schedule.py \

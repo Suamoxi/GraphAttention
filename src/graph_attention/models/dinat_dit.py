@@ -149,6 +149,8 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
         positional_wavelengths: Sequence[float] = (0.05, 0.2, 0.8),
         relative_bias_mode: str = "displacement",
         ffn_type: str = "gelu",
+        rope_direction_scheme: str = "mixed",
+        rope_periodic_mode_scales: Sequence[Sequence[int]] | None = None,
     ) -> None:
         # Sparse geometric attention does not use dense SDPA, but this argument
         # keeps the same public configuration contract as the other DiT models.
@@ -209,6 +211,8 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
             qk_norm=qk_norm, rope_fraction=rope_fraction,
             positional_wavelengths=positional_wavelengths,
             relative_bias_mode=relative_bias_mode, ffn_type=ffn_type,
+            rope_direction_scheme=rope_direction_scheme,
+            rope_periodic_mode_scales=rope_periodic_mode_scales,
         )
 
     def set_block_memory_observer(
@@ -223,6 +227,7 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
         self, *, qk_norm=False, rope_fraction=0.0,
         positional_wavelengths=(0.05, 0.2, 0.8),
         relative_bias_mode="displacement", ffn_type="gelu",
+        rope_direction_scheme="mixed", rope_periodic_mode_scales=None,
     ):
         """Install modules once, before device transfer and optimizer creation."""
         from math import isfinite
@@ -237,6 +242,12 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
         if not isfinite(fraction) or not 0 <= fraction <= 1:
             raise ValueError("rope_fraction must lie in [0, 1]")
         waves = validate_wavelengths(positional_wavelengths)
+        if rope_direction_scheme not in ("mixed", "tetrahedral"):
+            raise ValueError("invalid rope_direction_scheme")
+        if rope_direction_scheme == "tetrahedral" and (not fraction or rope_periodic_mode_scales is None):
+            raise ValueError("tetrahedral RoPE requires a nonzero rotary fraction and explicit scales")
+        if rope_direction_scheme == "mixed" and rope_periodic_mode_scales is not None:
+            raise ValueError("mixed RoPE does not use tetrahedral scales")
         if not (qk_norm or fraction or relative_bias_mode != "displacement" or ffn_type != "gelu"):
             return
         if self.use_absolute_coordinate_embedding:
@@ -249,6 +260,8 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
             if fraction:
                 attn.rope = ContinuousRoPE(
                     attn.num_heads, attn.head_dim, self.spatial_dim, fraction, waves,
+                    direction_scheme=rope_direction_scheme,
+                    periodic_mode_scales=rope_periodic_mode_scales,
                 )
             if relative_bias_mode != "displacement":
                 attn.relative_bias_extension = RelativeBiasExtension(
@@ -261,6 +274,13 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
             positional_wavelengths=list(waves), relative_bias_mode=relative_bias_mode,
             ffn_type=ffn_type,
         )
+        # Keep the old mixed-direction initialization/checkpoint metadata
+        # byte-compatible; record the new options only for the new scheme.
+        if rope_direction_scheme != "mixed":
+            self.modernization.update(
+                rope_direction_scheme=rope_direction_scheme,
+                rope_periodic_mode_scales=[list(row) for row in rope_periodic_mode_scales],
+            )
 
     def require_legacy_partition_execution(self):
         # The M41 executors add coordinate_projection unconditionally. They
