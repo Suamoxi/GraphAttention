@@ -124,7 +124,7 @@ def test_flex_cuda_bias_backward(side, trainable_bias):
     try:
         torch.set_float32_matmul_precision("highest")
         expected = _output_grads(lambda q,k,v,b: relative_attention_tiled(
-            q,k,v,b,lattice,side,32), tensors, weight, trainable_bias=trainable_bias)
+            q,k,v,b,lattice,side,scale,32), tensors, weight, trainable_bias=trainable_bias)
         ordering = canonical_lattice_order(lattice, side)
         actual = _output_grads(lambda q,k,v,b: relative_attention_flex(
             q,k,v,b,lattice,side,scale,ordering=ordering), tensors, weight,
