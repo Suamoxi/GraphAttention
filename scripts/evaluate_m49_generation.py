@@ -112,7 +112,7 @@ def validate_checkpoint(checkpoint, source, epoch, *, sampling_study=False):
     if checkpoint["epoch"] != epoch-1 or checkpoint["global_step"] != epoch*50:
         raise ValueError("checkpoint epoch/update mismatch")
     model_class = checkpoint["model_class"]
-    if model_class not in ("AlternatingDilatedGeometricDiT", "FullDiTGraphTransformer"):
+    if model_class not in ("AlternatingDilatedGeometricDiT", "FullDiTGraphTransformer", "PeriodicFullDiTGraphTransformer"):
         raise ValueError("expected M49 DiNAT or Full DiT")
     if str(source.model._target_).rsplit(".", 1)[-1] != model_class:
         raise ValueError("checkpoint model differs from frozen source configuration")
@@ -121,6 +121,9 @@ def validate_checkpoint(checkpoint, source, epoch, *, sampling_study=False):
         raise ValueError("unsupported M49 endpoint policy")
     if model_class == "FullDiTGraphTransformer" and endpoint_policy != "keep":
         raise ValueError("Full DiT evaluation is qualified only for the original stored-node baseline")
+    if model_class == "PeriodicFullDiTGraphTransformer" and (endpoint_policy != "periodic_quotient"
+            or source.model.get("positional_encoding") not in ("rope", "relative_bias")):
+        raise ValueError("periodic Full DiT requires the qualified quotient and positional mode")
     if sampling_study and (epoch != 1000 or endpoint_policy != "keep"
                            or model_class != "AlternatingDilatedGeometricDiT"):
         raise ValueError("sampling study requires original endpoint-inclusive DiNAT epoch 1000")

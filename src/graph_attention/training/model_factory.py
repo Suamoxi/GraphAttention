@@ -16,12 +16,14 @@ from graph_attention.models import (
     PhysicsTokenDiTGraphTransformer,
     SparseGraphTransformer,
 )
+from graph_attention.models.periodic_full_dit import PeriodicFullDiTGraphTransformer
 from graph_attention.tasks import NodeRegressionBatch
 
 _M8_TARGET = "graph_attention.models.SparseGraphTransformer"
 _M9_TARGET = "graph_attention.models.GeometricSparseGraphTransformer"
 _M12_DILATED_TARGET = "graph_attention.models.AlternatingDilatedGeometricSparseGraphTransformer"
 _FULL_DIT_TARGET = "graph_attention.models.full_dit.FullDiTGraphTransformer"
+_PERIODIC_FULL_DIT_TARGET = "graph_attention.models.periodic_full_dit.PeriodicFullDiTGraphTransformer"
 _LOCAL_DIT_TARGET = "graph_attention.models.local_dit.LocalDiTGraphTransformer"
 _DINAT_DIT_TARGET = "graph_attention.models.dinat_dit.AlternatingDilatedGeometricDiT"
 _PHYSICS_TOKEN_DIT_TARGET = "graph_attention.models.physics_token_dit.PhysicsTokenDiTGraphTransformer"
@@ -36,7 +38,7 @@ def instantiate_controlled_model(
     """Instantiate a controlled model family with reproducible matched initialization."""
 
     target = str(model_cfg.get("_target_", ""))
-    if target in {_FULL_DIT_TARGET, _LOCAL_DIT_TARGET, _DINAT_DIT_TARGET, _PHYSICS_TOKEN_DIT_TARGET}:
+    if target in {_FULL_DIT_TARGET, _PERIODIC_FULL_DIT_TARGET, _LOCAL_DIT_TARGET, _DINAT_DIT_TARGET, _PHYSICS_TOKEN_DIT_TARGET}:
         return _instantiate_matched_dit(model_cfg, probe, seed=seed)
     if target not in {_M8_TARGET, _M9_TARGET, _M12_DILATED_TARGET}:
         raise TypeError("unsupported controlled graph model class")
@@ -139,6 +141,27 @@ def _instantiate_matched_dit(
         **common,
         activation_checkpointing=(target == _FULL_DIT_TARGET and bool(model_cfg.get("activation_checkpointing", False))),
     )
+    if target == _PERIODIC_FULL_DIT_TARGET:
+        torch.manual_seed(seed + 1)
+        model = PeriodicFullDiTGraphTransformer(
+            **common, activation_checkpointing=bool(model_cfg.get("activation_checkpointing", False)),
+            positional_encoding=str(model_cfg.positional_encoding),
+            relative_bias_backend=str(model_cfg.get("relative_bias_backend", "flex")),
+            rope_harmonics=tuple(model_cfg.get("rope_harmonics", (1,2,4,8,12))),
+            bias_query_chunk_size=int(model_cfg.get("bias_query_chunk_size", 128)),
+        )
+        incompatible = model.load_state_dict(full_reference.state_dict(), strict=False)
+        expected = sorted(k for k in model.state_dict() if ".geometry_mlp." in k)
+        if incompatible.unexpected_keys or sorted(incompatible.missing_keys) != expected:
+            raise RuntimeError("periodic Full DiT shared initialization mismatch")
+        return model, {"policy": "matched_full_dit_periodic_initialization",
+                       "shared_parameter_seed": seed, "geometry_parameter_seed": seed+1 if expected else None,
+                       "geometry_parameter_names": expected, "architecture_family": "dit_adaln_zero",
+                       "coordinate_conditioning": model.positional_encoding,
+                       "absolute_coordinate_embedding": False, "attention_mode": "full_periodic",
+                       "relative_bias_backend": model.relative_bias_backend if expected else None,
+                       "rope_harmonics": list(model.rope_harmonics) if not expected else None,
+                       "activation_checkpointing": model.activation_checkpointing}
     if target == _FULL_DIT_TARGET:
         attention_mode = "full"
     elif target == _LOCAL_DIT_TARGET:

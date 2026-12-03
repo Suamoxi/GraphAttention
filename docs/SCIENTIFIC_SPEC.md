@@ -1197,3 +1197,13 @@ for each variable's within-realization variance. Unlike kinetic-energy
 spectra, these powers are not specific kinetic energy and do not involve
 division by density or a solenoidal projection. See
 M50_AMPLITUDE_DIAGNOSTICS.md for protocol and limitations.
+
+
+### M49 periodic global-attention extension
+Project adaptation: global attention on the existing periodic quotient,
+with no absolute coordinate projection. Compare minimum-image learned
+relative bias (same equation as DiNAT) and fixed integer axial Fourier
+RoPE (relative phase rotations of queries/keys). Both retain full softmax,
+self pairs and adaLN-Zero. Same frozen M49 split, scalers and linear
+Flow Matching path. No conservation or isotropy claim. See
+M49_PERIODIC_FULL_DIT.md for definitions, qualification and limitations.

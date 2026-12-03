@@ -2008,3 +2008,14 @@ Nyquist corner, constants, sample weighting, translation and channel
 scaling). Numerical convention and report protocol in
 NUMERICAL_CONVENTIONS.md and M50_AMPLITUDE_DIAGNOSTICS.md. No training
 or generation changes; target execution pending.
+
+
+### M49 periodic Full DiT
+Geometry: geometry/periodic_lattice.py. Model: models/periodic_full_dit.py;
+controlled initialization in training/model_factory.py. Two mathematical
+variants, bias/flex and bias/tiled execution alternatives, and RoPE/SDPA.
+Tests: test_m49_periodic_full_dit.py. Benchmark/training script
+scripts/m49_periodic_full.py, launcher scripts/slurm/m49_periodic_full.slurm,
+collector scripts/collect_m49_periodic_full.sh. Evaluation reuses M49
+checkpoint evaluator. Protocol: M49_PERIODIC_FULL_DIT.md. Actual target
+qualification pending; no claim of optimized Flex backward support.

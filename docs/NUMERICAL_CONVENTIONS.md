@@ -751,3 +751,13 @@ spectrum. Population normalization divides mean shell power by mean
 variance; a separate equal-snapshot shape excludes exactly constant
 channels and reports the valid count. Both use physically nondimensional,
 not statistically standardized, conservative variables.
+
+
+### M49 periodic Full DiT
+Coordinate-derived integer torus geometry, minimum-image half-period tie
+at -L/2, FP64 Fourier phase computation cast to state dtype. Relative
+bias uses all keys for each query in both fused and bounded tiled paths.
+No full-size CUDA math fallback for RoPE. CPU FP64 dense/tiled gradient
+reference and CUDA FP32 Flex/tiled gate (rtol 3e-3, atol 3e-4). The
+historical training precision and adaLN initialization remain unchanged.
+See M49_PERIODIC_FULL_DIT.md.
