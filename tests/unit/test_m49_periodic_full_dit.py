@@ -55,12 +55,12 @@ def test_rope_relative_rotations_and_unrotated_channels():
         periodic_rope_phases(xyz, 4, (2,), dtype=q.dtype)
 
 
-def _bias_case(device, dtype):
+def _bias_case(device, dtype, heads=2, head_dim=8):
     torch.manual_seed(17)
     xyz = cube(4, device=device).long()
     lattice = torch.stack((xyz, xyz[torch.randperm(len(xyz), device=device)]))
-    tensors = [torch.randn(2, 2, 64, 8, device=device, dtype=dtype) for _ in range(3)]
-    tensors.append(torch.randn(2, 64, device=device, dtype=dtype)*.1)
+    tensors = [torch.randn(2, heads, 64, head_dim, device=device, dtype=dtype) for _ in range(3)]
+    tensors.append(torch.randn(heads, 64, device=device, dtype=dtype)*.1)
     weight = torch.randn_like(tensors[0])
     return lattice, tensors, weight
 
@@ -92,8 +92,8 @@ def test_tiled_relative_bias_forward_and_backward():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires actual target CUDA FlexAttention")
 def test_flex_cuda_trainable_bias_backward():
-    lattice, tensors, weight = _bias_case("cuda", torch.float32)
-    scale = 1/math.sqrt(8)
+    lattice, tensors, weight = _bias_case("cuda", torch.float32, heads=4, head_dim=32)
+    scale = 1/math.sqrt(32)
     old_precision = torch.get_float32_matmul_precision()
     try:
         torch.set_float32_matmul_precision("highest")
