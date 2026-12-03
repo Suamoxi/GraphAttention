@@ -31,15 +31,17 @@ add() {
         printf 'missing\t%s\n' "$1" >> "$TMP/expected.tsv"
     fi
 }
-V=(bias_flex bias_tiled rope)
+V=(bias_flex bias_tiled rope hybrid)
 for I in ${M49_PFULL_INDICES:-0 1 2}; do
-    [[ "$I" =~ ^[012]$ ]] || exit 2
+    [[ "$I" =~ ^[0123]$ ]] || exit 2
     add "GraphAttention_runs/m49_pfull_${JOB}_$I.out"
     add "GraphAttention_runs/m49_pfull_${JOB}_$I.err"
     if [[ "$PHASE" == benchmark ]]; then
         add "$DIR/benchmarks/job_${JOB}_$I.json"
     else
-        NAME=m49_pfull_${V[$I]}_fp32_h128_l10_h4_seed42_blocked50
+        LAYERS=10
+        if [[ "${V[$I]}" == hybrid ]]; then LAYERS=9; fi
+        NAME=m49_pfull_${V[$I]}_fp32_h128_l${LAYERS}_h4_seed42_blocked50
         RUN="$DIR/training/$NAME"
         for f in resolved_config.yaml dataset_split_manifest.json history.csv summary.json; do
             add "$RUN/$f"

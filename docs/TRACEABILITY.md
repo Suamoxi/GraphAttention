@@ -2019,3 +2019,13 @@ scripts/m49_periodic_full.py, launcher scripts/slurm/m49_periodic_full.slurm,
 collector scripts/collect_m49_periodic_full.sh. Evaluation reuses M49
 checkpoint evaluator. Protocol: M49_PERIODIC_FULL_DIT.md. Actual target
 qualification pending; no claim of optimized Flex backward support.
+
+
+### M49 hybrid DiNAT
+Opt-in full_attention_layers in models/dinat_dit.py; shared initialization
+in training/model_factory.py; reuses models/periodic_full_dit.py for the
+middle global block. Experiment array index 3 in m49_periodic_full.slurm
+and scripts/m49_periodic_full.py; collection via existing periodic full
+collector. Tests test_m49_hybrid_dinat.py, test_m49_hop_schedule.py,
+test_m49_periodic_full_dit.py. M49_HYBRID_DINAT.md records assumptions.
+Target qualification pending.

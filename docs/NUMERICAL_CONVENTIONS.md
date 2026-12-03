@@ -771,3 +771,11 @@ the attention equation or parameters; floating-point reduction order may
 change. The fullgraph compiler gate and fixed/learned CUDA bias tests
 retain rtol 3e-3 and atol 3e-4 against the tiled FP32 reference. No dense
 fallback or bias-gradient detachment is permitted.
+
+
+### Hybrid DiNAT global layer
+No new attention formula or precision policy: sparse blocks use existing
+minimum-image edge displacements; global blocks use qualified periodic
+FlexAttention canonical-order lookup and all-pairs softmax. Matched initial
+parameter tensors, numerical reference CUDA comparisons against tiled
+attention, rtol 3e-3 and atol 3e-4. Packed graphs do not interact.

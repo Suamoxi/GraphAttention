@@ -1207,3 +1207,12 @@ RoPE (relative phase rotations of queries/keys). Both retain full softmax,
 self pairs and adaLN-Zero. Same frozen M49 split, scalers and linear
 Flow Matching path. No conservation or isotropy claim. See
 M49_PERIODIC_FULL_DIT.md for definitions, qualification and limitations.
+
+
+### Nine-layer hybrid DiNAT (M49)
+Project hypothesis: replace attention in block 5 by all-pairs periodic
+relative-bias FlexAttention, leaving blocks 1-4 and 6-9 as alternating
+one-/two-hop attention, adaLN-Zero, initialization and FM objective
+unchanged. Global self pairs included. Restricted to the qualified periodic
+Cartesian quotient. Compare depth-matched sparse control when isolating
+connectivity. See M49_HYBRID_DINAT.md.

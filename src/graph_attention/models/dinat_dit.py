@@ -8,6 +8,10 @@ import torch
 from torch.utils.checkpoint import checkpoint
 
 from graph_attention.geometry import edge_relative_displacement
+from graph_attention.geometry.periodic_lattice import (
+    periodic_lattice, minimum_image_table, canonical_lattice_order,
+)
+from .periodic_full_dit import PeriodicFullDiTAttention
 
 from .dit_common import (
     _BaseDiTGraphTransformer,
@@ -125,6 +129,7 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
         include_local_self_attention: bool = False,
         activation_checkpointing: bool = False,
         attention_hop_schedule: Sequence[int] = (1, 2),
+        full_attention_layers: Sequence[int] = (),
     ) -> None:
         # Sparse geometric attention does not use dense SDPA, but this argument
         # keeps the same public configuration contract as the other DiT models.
@@ -159,6 +164,30 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
         if not schedule or any(type(hop) is not int or hop not in _HOP_NAMES for hop in schedule):
             raise ValueError("attention_hop_schedule must contain integers in {1,2,3}")
         self.attention_hop_schedule = schedule
+        # Positions are one-based; the underlying hop schedule is unchanged
+        # at every other layer. The global module has the same parameter
+        # contract as sparse geometric attention.
+        full_layers = tuple(full_attention_layers)
+        if (any(type(i) is not int or not 1 <= i <= self.num_layers for i in full_layers)
+                or len(set(full_layers)) != len(full_layers)):
+            raise ValueError("full_attention_layers requires distinct one-based layer indices")
+        if full_layers and (spatial_dim != 3 or use_absolute_coordinate_embedding or dropout != 0.):
+            raise ValueError("hybrid full attention requires 3D relative-only geometry and dropout=0")
+        self.full_attention_layers = tuple(sorted(full_layers))
+        if self.full_attention_layers:
+            # Preserve the identical seeded sparse-model initialization,
+            # including all geometry MLPs, and do not advance CPU RNG.
+            with torch.random.fork_rng(devices=[]):
+                for layer in self.full_attention_layers:
+                    block = self.blocks[layer - 1]
+                    dense = PeriodicFullDiTAttention(
+                        self.hidden_dim, self.num_heads,
+                        positional_encoding="relative_bias",
+                        relative_bias_backend="flex", bias_query_chunk_size=128,
+                        qkv_bias=qkv_bias, out_proj_bias=out_proj_bias,
+                    )
+                    dense.load_state_dict(block.attention.state_dict(), strict=True)
+                    block.attention = dense
         self.sparse_attention_backend = backend
         self.include_self_attention = bool(include_self_attention)
         self.include_local_self_attention = bool(include_local_self_attention)
@@ -305,8 +334,33 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
             num_nodes=inputs.shape[0],
             device=inputs.device,
         )
+        periodic_groups = ()
+        if self.full_attention_layers:
+            if periodic_length is None:
+                raise ValueError("hybrid full attention requires explicit nondimensional periodic length")
+            sizes = ((inputs.shape[0],) if batch_index is None else
+                     tuple(int(n) for n in counts.tolist()))
+            grouped = ([(len(sizes), sizes[0])] if len(set(sizes)) == 1
+                       else [(1, n) for n in sizes])
+            groups = []
+            offset = 0
+            for b, n in grouped:
+                end = offset + b*n
+                lattice, side = periodic_lattice(coords[offset:end].reshape(b,n,3),
+                                                 float(periodic_length))
+                table = minimum_image_table(side, float(periodic_length),
+                                            device=coords.device, dtype=coords.dtype)
+                groups.append((lattice, side, table, canonical_lattice_order(lattice, side)))
+                offset = end
+            periodic_groups = tuple(groups)
         topologies = {}
-        for hop in dict.fromkeys(self.attention_hop_schedule):
+        # Build only the local/dilated topologies actually consumed by
+        # sparse blocks. Historical repeating schedules remain unchanged.
+        active_hops = (self.attention_hop_schedule if not self.full_attention_layers else
+                       tuple(self.attention_hop_schedule[i % len(self.attention_hop_schedule)]
+                             for i in range(self.num_layers)
+                             if i+1 not in self.full_attention_layers))
+        for hop in dict.fromkeys(active_hops):
             name = _HOP_NAMES[hop]
             if hop == 1:
                 raw_edges = edge_index
@@ -347,6 +401,18 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
                     _HOP_NAMES[hop],edges,num_nodes=inputs.shape[0])
 
         for layer_index, block in enumerate(self.blocks):
+            if layer_index+1 in self.full_attention_layers:
+                kwargs = dict(edge_index=edge_index, batch_index=batch_index,
+                              attention_kwargs={"periodic_groups": periodic_groups},
+                              graph_sizes=graph_sizes)
+                if self.activation_checkpointing and self.training and torch.is_grad_enabled():
+                    hidden = checkpoint(block, hidden, condition_embedding, **kwargs,
+                                        use_reentrant=False, preserve_rng_state=True)
+                else:
+                    hidden = block(hidden, condition_embedding, **kwargs)
+                if self._block_memory_observer is not None:
+                    self._block_memory_observer(layer_index)
+                continue
             hop = self.attention_hop_schedule[layer_index % len(self.attention_hop_schedule)]
             layer_edge_index = topologies[hop]
             layer_displacement = displacements[hop]

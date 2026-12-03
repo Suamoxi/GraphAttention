@@ -124,6 +124,8 @@ def validate_checkpoint(checkpoint, source, epoch, *, sampling_study=False):
     if model_class == "PeriodicFullDiTGraphTransformer" and (endpoint_policy != "periodic_quotient"
             or source.model.get("positional_encoding") not in ("rope", "relative_bias")):
         raise ValueError("periodic Full DiT requires the qualified quotient and positional mode")
+    if source.model.get("full_attention_layers", ()) and endpoint_policy != "periodic_quotient":
+        raise ValueError("hybrid global attention requires periodic quotient")
     if sampling_study and (epoch != 1000 or endpoint_policy != "keep"
                            or model_class != "AlternatingDilatedGeometricDiT"):
         raise ValueError("sampling study requires original endpoint-inclusive DiNAT epoch 1000")
@@ -311,6 +313,9 @@ def main():
                   reference=ref, generated=gen,
                   one_point_wasserstein=population_wasserstein(rn,gn) if rn and gn else None,
                   relative_spectrum_l1=relative_spectrum_l1(ref["velocity_energy_spectrum"],gen["velocity_energy_spectrum"]))
+    if source.model.get("full_attention_layers", ()):
+        result["full_attention_layers"] = list(source.model.full_attention_layers)
+        result["global_attention_backend"] = "flex"
     if stochastic:
         result.update(sampling_method=method, sampling_solver="heun", sampling_kappa=args.kappa,
                       diffusion_schedule="epsilon=kappa*(1-t)^2",

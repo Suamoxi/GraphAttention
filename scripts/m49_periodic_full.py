@@ -21,13 +21,14 @@ from scripts.evaluate_m49_generation import write
 from scripts.m51_common import contract, REPO, SPLIT, PERIODIC
 from scripts.train_generative import _task_adapter, run_generative_training
 
-VARIANTS = ("bias_flex", "bias_tiled", "rope")
+VARIANTS = ("bias_flex", "bias_tiled", "rope", "hybrid")
 TARGET = "graph_attention.models.periodic_full_dit.PeriodicFullDiTGraphTransformer"
 PROTOCOL = "m49_periodic_full_real_mesh_v1"
 
 
 def run_name(variant):
-    return f"m49_pfull_{variant}_fp32_h128_l10_h4_seed42_blocked50"
+    layers = 9 if variant == "hybrid" else 10
+    return f"m49_pfull_{variant}_fp32_h128_l{layers}_h4_seed42_blocked50"
 
 
 def configuration(control, root, variant):
@@ -45,19 +46,36 @@ def configuration(control, root, variant):
         raise ValueError("main case or split differs from the frozen control")
     cfg.data.case_file = str(case)
     cfg.generative.split_manifest_file = str(SPLIT)
-    old = cfg.model
-    full = OmegaConf.load(REPO/"configs/model/full_dit_transformer.yaml")
-    for key in full.keys():
-        if key in old and key != "_target_":
-            full[key] = old[key]
-    full._target_ = TARGET
-    full.positional_encoding = "rope" if variant == "rope" else "relative_bias"
-    full.relative_bias_backend = "tiled" if variant == "bias_tiled" else "flex"
-    full.rope_harmonics = [1,2,4,8,12]
-    full.bias_query_chunk_size = 128
-    full.activation_checkpointing = False
-    cfg.model = full
-    cfg.geometry = OmegaConf.create({"attention_edge_indices": {}})
+    if variant == "hybrid":
+        if (str(cfg.model.sparse_attention_backend) != "torch_sparse_triton"
+                or cfg.model.get("include_self_attention", False)
+                or cfg.model.get("include_local_self_attention", False)
+                or tuple(cfg.model.get("attention_hop_schedule",(1,2))) != (1,2)):
+            raise ValueError("hybrid requires original periodic sparse control")
+        cfg.model.num_layers = 9
+        cfg.model.attention_hop_schedule = [1,2,1,2,1,1,2,1,2]
+        cfg.model.full_attention_layers = [5]
+        cfg.model.activation_checkpointing = False
+        # Make the actual task-probe dimensions explicit for this new arm.
+        cfg.model.in_channels = 5
+        cfg.model.out_channels = 5
+        cfg.model.spatial_dim = 3
+        cfg.model.conditioning_channels = 1
+        cfg.geometry = OmegaConf.load(REPO/"configs/geometry/dinat_exact2.yaml")
+    else:
+        old = cfg.model
+        full = OmegaConf.load(REPO/"configs/model/full_dit_transformer.yaml")
+        for key in full.keys():
+            if key in old and key != "_target_":
+                full[key] = old[key]
+        full._target_ = TARGET
+        full.positional_encoding = "rope" if variant == "rope" else "relative_bias"
+        full.relative_bias_backend = "tiled" if variant == "bias_tiled" else "flex"
+        full.rope_harmonics = [1,2,4,8,12]
+        full.bias_query_chunk_size = 128
+        full.activation_checkpointing = False
+        cfg.model = full
+        cfg.geometry = OmegaConf.create({"attention_edge_indices": {}})
     cfg.run_name = run_name(variant)
     cfg.generative.output_root = str(root/"training")
     cfg.generative.resume = False
@@ -72,7 +90,7 @@ def configuration(control, root, variant):
 
 
 def contract_record(cfg):
-    return dict(model=OmegaConf.to_container(cfg.model,resolve=True),
+    record = dict(model=OmegaConf.to_container(cfg.model,resolve=True),
                 task=OmegaConf.to_container(cfg.task,resolve=True),
                 data=OmegaConf.to_container(cfg.data,resolve=True),
                 optimizer=OmegaConf.to_container(cfg.optimizer,resolve=True),
@@ -80,6 +98,9 @@ def contract_record(cfg):
                 standardizers_sha256=cfg.generative.frozen_standardizers_sha256,
                 control_manifest_sha256=cfg.generative.periodic_full_control_manifest_sha256,
                 control_config_sha256=cfg.generative.periodic_full_control_config_sha256)
+    if cfg.model.get("full_attention_layers", ()):
+        record["geometry"] = OmegaConf.to_container(cfg.geometry,resolve=True)
+    return record
 
 
 def benchmark(args, cfg, manifest, scalers):
@@ -111,6 +132,8 @@ def benchmark(args, cfg, manifest, scalers):
         first=collator(samples[:1])
         if first.inputs.shape != (32**3,5) or first.edge_index.shape != (2,6*32**3):
             raise ValueError("unexpected real M49 periodic mesh")
+        if args.variant == "hybrid" and first.attention_edge_indices["dilated"].shape != (2,18*32**3):
+            raise ValueError("unexpected periodic exact-two-hop graph")
         del first
         adapter=_task_adapter(task)
         # Compare B=8 first. Only try smaller microbatches when no safe
@@ -190,8 +213,9 @@ def main():
     if args.benchmark is None:
         benchmark(args,cfg,manifest,scalers)
     else:
-        if not 5<=args.max_epochs<=250 or args.max_epochs%5:
-            p.error("cumulative epoch target must be a multiple of 5, <=250")
+        limit = 300 if args.variant == "hybrid" else 250
+        if not 5<=args.max_epochs<=limit or args.max_epochs%5:
+            p.error(f"cumulative epoch target must be a multiple of 5, <={limit}")
         train(args,cfg)
 
 

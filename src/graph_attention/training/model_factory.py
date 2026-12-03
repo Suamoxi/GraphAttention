@@ -266,6 +266,7 @@ def _instantiate_matched_dit(
             model_cfg.get("use_absolute_coordinate_embedding", True)
         ),
         attention_hop_schedule=tuple(model_cfg.get("attention_hop_schedule",(1,2))),
+        full_attention_layers=tuple(model_cfg.get("full_attention_layers",())),
     )
     incompatible = dinat_dit.load_state_dict(full_reference.state_dict(), strict=False)
     if incompatible.unexpected_keys:
@@ -310,4 +311,15 @@ def _instantiate_matched_dit(
     if dinat_dit.attention_hop_schedule != (1,2):
         metadata["attention_mode"] = "scheduled_exact_hop_geometric"
         metadata["layer_topology_schedule"] = "repeat_" + "_".join(map(str,dinat_dit.attention_hop_schedule))
+    if dinat_dit.full_attention_layers:
+        metadata.update(
+            attention_mode="hybrid_periodic_full_and_exact_hop_geometric",
+            full_attention_layers=list(dinat_dit.full_attention_layers),
+            global_attention_backend="flex",
+            layer_topology_schedule=[
+                "full" if i+1 in dinat_dit.full_attention_layers
+                else dinat_dit.attention_hop_schedule[i % len(dinat_dit.attention_hop_schedule)]
+                for i in range(dinat_dit.num_layers)
+            ],
+        )
     return dinat_dit, metadata
