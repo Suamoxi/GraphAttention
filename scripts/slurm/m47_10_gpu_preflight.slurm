@@ -25,6 +25,9 @@ for path in "$REPO" "$IMAGE" "$PYTHON" "$DATA" "$REFS" "$REF_AUDIT" "$QUALIFIED"
 done
 cd "$REPO"
 test -z "$(git status --porcelain)" || { echo "Refusing dirty checkout" >&2; exit 2; }
+if [ -n "${M47_LONG_SHA:-}" ]; then
+    test "$(git rev-parse HEAD)" = "$M47_LONG_SHA" || { echo "Submitted M47 revision changed" >&2; exit 2; }
+fi
 mkdir -p "$ROOT/preflight"
 exec 9>"$ROOT/preflight/gpu.lock"
 flock -n 9 || { echo "Concurrent M47.10 GPU preflight" >&2; exit 2; }
@@ -37,9 +40,9 @@ nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
 # Parity tests (periodic equivariance and Triton/reference gradient comparisons)
 # are being diagnosed separately and must not block this feasibility gate.
 # Keep a lightweight argument-contract test plus the real 128^3 optimizer step.
-singularity exec --nv "${BIND[@]}" "$IMAGE" "$PYTHON" -m pytest -q \
+singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" "$IMAGE" "$PYTHON" -m pytest -q \
     tests/unit/test_m47_10_periodic_forward.py
-singularity exec --nv "${BIND[@]}" "$IMAGE" "$PYTHON" -u -m scripts.m47_10_preflight \
+singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" "$IMAGE" "$PYTHON" -u -m scripts.m47_10_preflight \
     --stage gpu --repo "$REPO" --archive-root "$DATA" --reference-dir "$REFS" \
     --reference-audit "$REF_AUDIT" --qualified-manifest "$QUALIFIED" \
     --source-inventory "$INVENTORY" --selection-policy "$POLICY" \

@@ -2029,3 +2029,17 @@ and scripts/m49_periodic_full.py; collection via existing periodic full
 collector. Tests test_m49_hybrid_dinat.py, test_m49_hop_schedule.py,
 test_m49_periodic_full_dit.py. M49_HYBRID_DINAT.md records assumptions.
 Target qualification pending.
+
+
+### M47.12 E300 continuation and partition checkpointing probe
+
+Software-only orchestration of the original A3/P1 scientific contracts:
+`scripts/slurm/m47_12_submit_long.sh all 526110` submits independent
+disposable P1 activation-checkpointing ablation and qualified 50-epoch
+resume stages, then matched E200/E250/E300 and nearest GPU-hour
+evaluations. Exact reviewed optional model/task blobs are allowed by
+the legacy resume guard only; A3/P1 do not enable new full/hybrid
+layers or M51 tasks. Original manifests, optimizer/RNG and FP32
+checkpointed training preserved. New tests cover time matching and
+stage contract; target numerical and capacity qualification pending.
+See `docs/M47_12_LONG_CONTINUATION.md`.

@@ -25,6 +25,9 @@ for path in "$REPO" "$IMAGE" "$PYTHON" "$DATA" "$REFS" "$REF_AUDIT" "$QUALIFIED"
 done
 cd "$REPO"
 test -z "$(git status --porcelain)" || { echo "Refusing dirty checkout" >&2; exit 2; }
+if [ -n "${M47_LONG_SHA:-}" ]; then
+    test "$(git rev-parse HEAD)" = "$M47_LONG_SHA" || { echo "Submitted M47 revision changed" >&2; exit 2; }
+fi
 mkdir -p "$ROOT/preflight"
 exec 9>"$ROOT/preflight/mesh.lock"
 flock -n 9 || { echo "Concurrent M47.10 mesh preflight" >&2; exit 2; }
@@ -33,14 +36,14 @@ for mount in /archivenfs /archive2; do
     if [ -d "$mount" ]; then BIND+=(-B "$mount:$mount"); fi
 done
 echo "[M47.10 mesh] job=$SLURM_JOB_ID git=$(git rev-parse HEAD)"
-singularity exec "${BIND[@]}" "$IMAGE" "$PYTHON" -m pytest -q \
+singularity exec "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" "$IMAGE" "$PYTHON" -m pytest -q \
     tests/unit/test_m47_10_variants.py \
     tests/unit/test_m49_periodic_endpoints.py::test_periodic_endpoint_roundtrip_and_induced_open_graph \
     tests/unit/test_m49_periodic_endpoints.py::test_quotient_preserves_all_native_cells_and_periodic_shells \
     tests/unit/test_m49_periodic_endpoints.py::test_periodic_reduction_rejects_bad_native_cells_and_non_cubic_box \
     tests/unit/test_m47_10_preflight.py \
     tests/unit/test_m47_10_resume.py
-singularity exec "${BIND[@]}" "$IMAGE" "$PYTHON" -u -m scripts.m47_10_preflight \
+singularity exec "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" "$IMAGE" "$PYTHON" -u -m scripts.m47_10_preflight \
     --stage mesh --repo "$REPO" --archive-root "$DATA" --reference-dir "$REFS" \
     --reference-audit "$REF_AUDIT" --qualified-manifest "$QUALIFIED" \
     --source-inventory "$INVENTORY" --selection-policy "$POLICY" \

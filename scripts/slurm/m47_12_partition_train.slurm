@@ -23,6 +23,9 @@ RUN_ID=${2:-$SLURM_JOB_ID}
 OUT="$ROOT/partition_scratch/job_$RUN_ID"
 cd "$REPO"
 test -z "$(git status --porcelain)"
+if [ -n "${M47_LONG_SHA:-}" ]; then
+    test "$(git rev-parse HEAD)" = "$M47_LONG_SHA" || { echo "Submitted M47 revision changed" >&2; exit 2; }
+fi
 test -s "$TRAIN/epoch_0100.pt"
 test -s "$TRAIN/epoch_0050.pt"
 mkdir -p "$ROOT/partition_scratch" "$ROOT/triton_cache"

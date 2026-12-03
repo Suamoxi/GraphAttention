@@ -69,7 +69,7 @@ def run(args):
                 # Historical E50/E100 references are immutable. Later
                 # stages retain that same P1 signature and compare RNG
                 # to the matching full-mesh milestone once it exists.
-                for anchor_epoch in (50, 100):
+                for anchor_epoch in ((50,) if args.epoch == 50 else (50, 100)):
                     anchor_path = args.train_dir/f"epoch_{anchor_epoch:04d}.pt"
                     alignment = json.loads((partition_dir/f"rng_alignment_{anchor_epoch:04d}.json").read_text())
                     reference = manifest["reference_checkpoints"][str(anchor_epoch)]

@@ -41,6 +41,9 @@ for path in "$REPO" "$IMAGE" "$PYTHON" "$DATA" "$REFS" "$REF_AUDIT" \
 done
 cd "$REPO"
 test -z "$(git status --porcelain)" || { echo "Dirty repository" >&2; exit 2; }
+if [ -n "${M47_LONG_SHA:-}" ]; then
+    test "$(git rev-parse HEAD)" = "$M47_LONG_SHA" || { echo "Submitted M47 revision changed" >&2; exit 2; }
+fi
 mkdir -p "$ROOT/$VARIANT"
 exec 9>"$ROOT/$VARIANT/train.lock"
 flock -n 9 || { echo "A training job already owns $VARIANT" >&2; exit 2; }
@@ -73,7 +76,7 @@ done
 # numerical parity experiments are not a mandatory launch gate.
 VERIFY_SCOPE=mesh
 if [ "$VARIANT" = a3 ]; then VERIFY_SCOPE=full; fi
-singularity exec "${BIND[@]}" "$IMAGE" "$PYTHON" -u -m scripts.m47_10_preflight \
+singularity exec "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" "$IMAGE" "$PYTHON" -u -m scripts.m47_10_preflight \
     --stage verify --verify-scope "$VERIFY_SCOPE" --repo "$REPO" --archive-root "$DATA" --reference-dir "$REFS" \
     --reference-audit "$REF_AUDIT" --qualified-manifest "$QUALIFIED" \
     --source-inventory "$INVENTORY" --selection-policy "$POLICY" \
@@ -81,11 +84,11 @@ singularity exec "${BIND[@]}" "$IMAGE" "$PYTHON" -u -m scripts.m47_10_preflight 
 printf '[M47.10] arm=%s epoch_target=%s checkpoint_every=10 source=iid mach_re=on\n' "$VARIANT" "$TARGET"
 printf '[M47.10] job=%s revision=%s run=%s resume=%s\n' "$SLURM_JOB_ID" "$(git rev-parse HEAD)" "$OUT" "${ARGS[*]:-no}"
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
-singularity exec --nv "${BIND[@]}" "$IMAGE" "$PYTHON" -m pytest -q \
+singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" "$IMAGE" "$PYTHON" -m pytest -q \
     tests/unit/test_m47_10_variants.py \
     tests/unit/test_m47_10_periodic_forward.py \
     tests/unit/test_m49_relative_only.py
-singularity exec --nv "${BIND[@]}" "$IMAGE" "$PYTHON" -u -m scripts.train_m43_b_multires \
+singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" "$IMAGE" "$PYTHON" -u -m scripts.train_m43_b_multires \
     --mode train --root "$DATA" --reference-dir "$REFS" \
     --qualified-manifest "$QUALIFIED" --source-inventory "$INVENTORY" \
     --selection-policy "$POLICY" --reference-audit "$REF_AUDIT" \

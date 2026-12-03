@@ -20,7 +20,7 @@ done
 mkdir -p "$M47_12_ROOT/long_campaigns" "$M47_12_ROOT/analysis_bundles"
 exec 9>"$M47_12_ROOT/long_campaigns/submit.lock"
 flock -n 9 || { echo "Another long campaign submission is active" >&2; exit 2; }
-pending=$(squeue -h -u "$USER" -n m47_10_a3,m47_10_mesh,m47_10_gpu,m47_12_partition,m47_12_eval,m47_12_long_cpu,m47_12_long_eval,m47_12_p1_bench -o '%i %j %T')
+pending=$(squeue -h -u "$USER" -n m47_10_a3,m47_10_mesh,m47_10_gpu,m47_12_partition,m47_12_eval,m47_12_long_cpu,m47_12_long_plan,m47_12_long_eval,m47_12_long_collect,m47_12_p1_bench,m47_12_bench_collect -o '%i %j %T')
 if [ -n "$pending" ]; then
     printf 'Existing M47 jobs; refusing duplicate or concurrent continuation:\n%s\n' "$pending" >&2
     exit 2

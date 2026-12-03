@@ -17,6 +17,9 @@ PART="$ROOT/partition_scratch/job_${1:?P1 run ID required}"
 OUT="$ROOT/checkpoint_benchmark/job_$SLURM_JOB_ID"
 cd "$REPO"
 test -z "$(git status --porcelain)"
+if [ -n "${M47_LONG_SHA:-}" ]; then
+    test "$(git rev-parse HEAD)" = "$M47_LONG_SHA" || { echo "Submitted M47 revision changed" >&2; exit 2; }
+fi
 test -s "$PART/epoch_0100.pt"
 mkdir -p "$ROOT/checkpoint_benchmark" "$ROOT/triton_cache"
 mkdir "$OUT"
