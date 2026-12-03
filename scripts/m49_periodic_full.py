@@ -213,7 +213,7 @@ def main():
     if args.benchmark is None:
         benchmark(args,cfg,manifest,scalers)
     else:
-        limit = 300 if args.variant == "hybrid" else 250
+        limit = 300
         if not 5<=args.max_epochs<=limit or args.max_epochs%5:
             p.error(f"cumulative epoch target must be a multiple of 5, <={limit}")
         train(args,cfg)

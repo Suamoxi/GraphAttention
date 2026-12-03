@@ -105,3 +105,26 @@ unchanged tiled reference with the existing tolerances. The latter tests
 must produce nonzero bias gradients. The target benchmark runs only if
 these tests pass. Inductor and Triton caches for this arm live on scratch.
 CUDA support and throughput remain unverified until the new job runs.
+
+## Staged E300 periodic Full DiT campaign
+
+After active jobs using the checkout have finished, update clean main and
+run `bash scripts/slurm/m49_submit_periodic_full_300.sh`.
+The script submits relative bias Flex (benchmark 527274, index 0) and axial
+RoPE (benchmark 527207, index 2) as independent chains to cumulative E300,
+with at most 25 epochs per 12-hour allocation. It inspects only existing
+history/checkpoint file metadata on the login node. The zero-based history
+last epoch plus one determines the next cumulative multiple of 25; the
+actual last.pt and frozen configuration are validated by the existing
+training runner inside each allocation. Existing incomplete directories
+without checkpoint/history, active periodic-Full jobs, or ambiguous state
+are rejected; no output is deleted or overwritten. It uses the original
+benchmark for strict-resume config parity. If a previous run used a
+different benchmark, inspect its frozen config rather than bypassing checks.
+Final E300 Heun50 validation and one archive per variant include all new
+stage logs, benchmark report, training history and physical metrics.
+Set M49_PFULL_EVAL_AT_END=0 for training-only submission. Failures cancel
+dependent stages; collection still runs after any terminal state. User must
+review job state after partial submission failures before resubmitting.
+The epoch limit is now 300, with the original 10-hour estimated compute gate.
+No model equations, initialization, or numerical precision changes.

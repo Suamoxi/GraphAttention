@@ -31,7 +31,7 @@ Benchmark before training: actual optimizer trial on the frozen first
 Hybrid benchmark record also preserves geometry configuration.
 Choose cumulative training milestones based on measured time and the
 existing 10h estimated compute gate; <=300 cumulative epochs for hybrid.
-The existing other arms retain their 250-epoch limit and run names.
+The other arms also support E300 (see M49_PERIODIC_FULL_DIT.md); run names are unchanged.
 Immutable numbered checkpoints every 5 epochs, ordinary strict resume,
 validation-only Heun50 seed5678 evaluation.
 

@@ -13,12 +13,18 @@ JOB=${M49_PFULL_JOB:?missing array job ID}
 PHASE=${M49_PFULL_PHASE:-benchmark}
 [[ "$JOB" =~ ^[0-9]+$ ]] || exit 2
 DIR=GraphAttention_runs/m49_periodic_full
+STAGES=${M49_PFULL_STAGE_JOBS:-}
+for STAGE in $STAGES; do
+    [[ "$STAGE" =~ ^[0-9]+$ ]] || exit 2
+done
 TMP=$(mktemp -d "$ROOT/m49_pfull_collect_XXXXXX")
 trap 'rm -rf -- "$TMP"' EXIT
 META=${TMP##*/}
 {
     date -Is
-    sacct -j "$JOB" -P --format=JobID,JobName,State,ExitCode,Elapsed,AllocTRES || true
+    for STAGE in $STAGES "$JOB"; do
+        sacct -j "$STAGE" -P --format=JobID,JobName,State,ExitCode,Elapsed,AllocTRES || true
+    done
     squeue -u "$USER" || true
 } > "$TMP/status.txt"
 : > "$TMP/expected.tsv"
@@ -36,6 +42,15 @@ for I in ${M49_PFULL_INDICES:-0 1 2}; do
     [[ "$I" =~ ^[0123]$ ]] || exit 2
     add "GraphAttention_runs/m49_pfull_${JOB}_$I.out"
     add "GraphAttention_runs/m49_pfull_${JOB}_$I.err"
+    for STAGE in $STAGES; do
+        [[ "$STAGE" == "$JOB" ]] && continue
+        add "GraphAttention_runs/m49_pfull_${STAGE}_$I.out"
+        add "GraphAttention_runs/m49_pfull_${STAGE}_$I.err"
+    done
+    if [[ -n "${M49_PFULL_BENCHMARK_JOB:-}" && "$PHASE" != benchmark ]]; then
+        [[ "$M49_PFULL_BENCHMARK_JOB" =~ ^[0-9]+$ ]] || exit 2
+        add "$DIR/benchmarks/job_${M49_PFULL_BENCHMARK_JOB}_$I.json"
+    fi
     if [[ "$PHASE" == benchmark ]]; then
         add "$DIR/benchmarks/job_${JOB}_$I.json"
     else
