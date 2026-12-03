@@ -49,6 +49,18 @@ REVIEWED_TRAINING_BLOBS = {
     "scripts/train_m43_b_multires.py": "c2a1675a80192b51077413326de918d9359f15a0",
     "scripts/generative_checkpoint_io.py": "efc1b3515a17386dff71dea114d845a3b8c7a8dc",
 }
+# Optional M51 tasks and modern periodic full/hybrid attention are opt-in.
+# Reviewed exact blobs: M47 uses the original FlowMatchingTask and local
+# DiNAT with full_attention_layers=(). No new modules/parameters are
+# instantiated on that path. Future changes require another review.
+REVIEWED_OPTIONAL_BLOBS = {
+    "src/graph_attention/tasks/m51_flow_matching.py": "129cd6c2827d6fb016d94cb43d89e2078e07ecb0",
+    "src/graph_attention/tasks/mean_projection.py": "4da4b892e11dcbb83e25767fa0c968a7dbedfd05",
+    "src/graph_attention/geometry/periodic_lattice.py": "5d41333989b87a81d051ee135fd8efb00a9399dd",
+    "src/graph_attention/models/dinat_dit.py": "2fbba061fd6415dd2fe83679522c63526a099eed",
+    "src/graph_attention/models/periodic_full_dit.py": "c73507dec43759c749bc1ca9451ac207d5236cff",
+    "src/graph_attention/training/model_factory.py": "f5b803bfc01dcdcd97a24abdb8997c7dd9bebcd7",
+}
 RESUME_GUARD_PATH = "src/graph_attention/training/m47_10_resume.py"
 PREFLIGHT_PATHS = TRAINING_PATHS + ("scripts/m47_10_preflight.py",)
 
@@ -134,6 +146,13 @@ def reviewed_revision_delta(repo: Path, original: str, current: str) -> dict:
             unexpected.discard(path)
         else:
             unexpected.add(path)
+    for path in set(changed) & REVIEWED_OPTIONAL_BLOBS.keys():
+        try:
+            actual = _git(repo, "rev-parse", f"{current}:{path}")
+        except subprocess.CalledProcessError:
+            continue
+        if actual == REVIEWED_OPTIONAL_BLOBS[path]:
+            unexpected.discard(path)
     if unexpected:
         raise RuntimeError("unreviewed paths in M47.10 training dependencies: " + ", ".join(sorted(unexpected)))
     return {

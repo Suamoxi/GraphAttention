@@ -21,7 +21,9 @@ from graph_attention.data.multicase_split import balanced_case_interleave
 from graph_attention.evaluation.spectra_3d import infer_cartesian_grid_3d
 from graph_attention.geometry.cartesian_halo import partition_cartesian_edges
 from graph_attention.geometry.relative import periodic_length_from_mesh_metadata
-from graph_attention.training.m47_10_resume import digest, verified_content
+from graph_attention.training.m47_10_resume import (
+    digest, verified_content, require_same_manifest, reviewed_revision_delta,
+)
 from scripts.benchmark_m47_11 import audit_tensors, compare_audit, memory, sync
 from scripts.benchmark_m47_12 import tensor_error
 from scripts.generative_checkpoint_io import _atomic_torch_save
@@ -34,6 +36,7 @@ HALO = 15
 START = 0
 TARGET = 100
 STAGES = (50, 100)
+CONTINUATION_STAGES = (150, 200, 250, 300)
 PATCH_SEED = 47012
 PROTOCOL = "m47_12_partition_scratch_v2"
 
@@ -112,7 +115,7 @@ def core_loss(core_prediction, problem, global_core):
 
 
 def check_architecture(model):
-    if (model.use_absolute_coordinate_embedding or model.dropout!=0.0
+    if (getattr(model, "full_attention_layers", ()) or model.use_absolute_coordinate_embedding or model.dropout!=0.0
             or len(model.blocks)!=10 or tuple(model.attention_hop_schedule)!=(1,2)
             or not model.activation_checkpointing
             or model.sparse_attention_backend!="torch_sparse_triton"):
@@ -388,16 +391,30 @@ def train(args):
         best=float("inf")
         if args.resume:
             stored=json.loads((out/"partition_manifest.json").read_text())
-            verified_content(stored)
-            if stored!=signature:
+            original_content=verified_content(stored)
+            if args.target_epoch > TARGET:
+                require_same_manifest(stored, signature)
+                # Reuse the reviewed A3 shared dependency guard, retaining
+                # P1's own original signed scientific manifest unchanged.
+                audit=reviewed_revision_delta(args.repo, origin["content"]["revision"], revision())
+                signature=stored
+            elif stored!=signature:
                 raise RuntimeError("partition continuation manifest changed")
             saved=load_training_checkpoint(out/"last.pt",signature_sha256=signature["sha256"],
                                            model=model,optimizer=optimizer,generator=generator)
             history=list(saved["history"])
             start=int(saved["epoch"])+1
             best=float(saved["best_validation_velocity_mse"])
-            if not START<start<=args.target_epoch or len(history)!=start:
+            if (not START<start<=args.target_epoch or len(history)!=start
+                    or (args.target_epoch > TARGET and start < args.target_epoch-50)):
                 raise RuntimeError("invalid partition continuation epoch")
+            if args.target_epoch > TARGET:
+                atomic_json(out/f"continuation_{args.target_epoch:04d}.json",
+                            {**audit,"partition_original_revision":original_content["revision"],
+                             "partition_signature_sha256":signature["sha256"],
+                             "start_epoch":start,"target_epoch":args.target_epoch,
+                             "original_manifest_preserved":True,
+                             "activation_checkpointing":True})
             if saved.get("initialization")!=initialization:
                 raise RuntimeError("partition checkpoint initialization changed")
             gate=json.loads((out/"parity.json").read_text())
@@ -416,6 +433,8 @@ def train(args):
             if start in STAGES:
                 require_rng_alignment(out,start,generator,references)
         else:
+            if args.target_epoch > TARGET:
+                raise RuntimeError("extended P1 stages require an existing qualified checkpoint")
             atomic_json(out/"partition_manifest.json",signature)
             atomic_json(out/"full_mesh_reference_signature.json",origin)
             atomic_json(out/"full_mesh_control_history.json",{"reference_checkpoints":references,
@@ -531,7 +550,7 @@ def train(args):
             report.update(completed_epochs=epoch+1,latest_full_mesh_validation_mse=validation["mean"])
             write_status()
             print(f"[M47.12-P] completed={epoch+1} full_validation={validation['mean']:.6g} wall={row['epoch_wall_seconds']:.1f}s",flush=True)
-        report.update(status="complete" if args.target_epoch==TARGET else "stage_complete",
+        report.update(status="complete" if args.target_epoch in (TARGET,300) else "stage_complete",
                       completed_epochs=args.target_epoch)
         write_status()
         atomic_json(out/"summary.json",{**report,"epochs":history,
@@ -546,7 +565,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     add_inputs(p)
     p.add_argument("--output-dir",type=Path,required=True)
-    p.add_argument("--target-epoch",type=int,choices=STAGES,required=True)
+    p.add_argument("--target-epoch",type=int,choices=STAGES+CONTINUATION_STAGES,required=True)
     p.add_argument("--resume",action="store_true")
     args=p.parse_args()
     train(args)

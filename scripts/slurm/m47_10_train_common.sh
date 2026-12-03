@@ -9,6 +9,8 @@ case "$TARGET" in
     100) ;;
     150) MIN_COMPLETED=100;;
     200) MIN_COMPLETED=150;;
+    250) MIN_COMPLETED=200;;
+    300) MIN_COMPLETED=250;;
     *) echo "Unsupported cumulative training target: $TARGET" >&2; exit 2;;
 esac
 if [ "$TARGET" != 100 ] && { [ "$VARIANT" != a3 ] || [ "${M47_10_REVIEWED_RESUME:-0}" != 1 ]; }; then

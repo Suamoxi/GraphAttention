@@ -65,13 +65,32 @@ def run(args):
                 valid = (manifest["reference_signature_sha256"] == origin["sha256"]
                          and manifest["start_epoch"] == 0 and manifest["target_epoch"] == 100
                          and manifest["core"] == 64 and manifest["halo"] == 15
-                         and args.epoch in (50, 100)
-                         and manifest["reference_checkpoints"][str(args.epoch)]["checkpoint_sha256"]
-                             == file_sha256(args.train_dir/f"epoch_{args.epoch:04d}.pt"))
-                alignment = json.loads((partition_dir/f"rng_alignment_{args.epoch:04d}.json").read_text())
-                valid = (valid and alignment["matched"] is True
-                         and alignment["expected_full_mesh"] == alignment["actual_partition"]
-                         == manifest["reference_checkpoints"][str(args.epoch)]["training_rng_sha256"])
+                         and args.epoch in (50, 100, 150, 200, 250, 300))
+                # Historical E50/E100 references are immutable. Later
+                # stages retain that same P1 signature and compare RNG
+                # to the matching full-mesh milestone once it exists.
+                for anchor_epoch in (50, 100):
+                    anchor_path = args.train_dir/f"epoch_{anchor_epoch:04d}.pt"
+                    alignment = json.loads((partition_dir/f"rng_alignment_{anchor_epoch:04d}.json").read_text())
+                    reference = manifest["reference_checkpoints"][str(anchor_epoch)]
+                    valid = (valid and reference["checkpoint_sha256"] == file_sha256(anchor_path)
+                             and alignment["matched"] is True
+                             and alignment["expected_full_mesh"] == alignment["actual_partition"]
+                             == reference["training_rng_sha256"])
+                if args.epoch > 100:
+                    audit = json.loads((partition_dir/f"continuation_{args.epoch:04d}.json").read_text())
+                    valid = (valid and audit["original_manifest_preserved"] is True
+                             and audit["partition_signature_sha256"] == partition_signature["sha256"]
+                             and audit["target_epoch"] == args.epoch and audit["activation_checkpointing"] is True)
+                    control = torch.load(args.train_dir/f"epoch_{args.epoch:04d}.pt",
+                                         map_location="cpu", weights_only=True)
+                    valid = (valid and control["signature_sha256"] == origin["sha256"]
+                             and int(control["epoch"])+1 == args.epoch
+                             and len(control["history"]) == args.epoch)
+                    expected_rng = hashlib.sha256(control["training_generator_state"].detach().cpu().contiguous().numpy().tobytes()).hexdigest()
+                    del control
+                else:
+                    expected_rng = manifest["reference_checkpoints"][str(args.epoch)]["training_rng_sha256"]
             elif protocol == "m47_12_partition_v1":
                 valid = (manifest["parent_signature_sha256"] == origin["sha256"]
                          and manifest["parent_checkpoint_sha256"] == file_sha256(args.train_dir/"epoch_0100.pt")
@@ -88,7 +107,7 @@ def run(args):
             raise RuntimeError("checkpoint does not match immutable requested milestone")
         if partition_signature is not None and partition_signature["content"]["protocol"]=="m47_12_partition_scratch_v2":
             rng_digest=hashlib.sha256(saved["training_generator_state"].detach().cpu().contiguous().numpy().tobytes()).hexdigest()
-            if (rng_digest!=manifest["reference_checkpoints"][str(args.epoch)]["training_rng_sha256"]
+            if (rng_digest!=expected_rng
                     or saved.get("initialization")!=manifest["initialization"]):
                 raise RuntimeError("partition checkpoint RNG or initialization metadata mismatch")
         ids = [sid for sid in split.validation_ids if dataset.case_by_sample_id[sid] == args.case]

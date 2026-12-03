@@ -128,3 +128,9 @@ def test_dual_precision_qualification_requires_both_and_restores_math(monkeypatc
         torch.set_float32_matmul_precision(precision)
         if torch.backends.cuda.matmul.allow_tf32 != tf32:
             torch.backends.cuda.matmul.allow_tf32 = tf32
+
+
+def test_extended_stage_targets_keep_original_manifest_contract():
+    from scripts.m47_12_partition import START, TARGET, STAGES, CONTINUATION_STAGES
+    assert (START, TARGET, STAGES) == (0, 100, (50, 100))
+    assert CONTINUATION_STAGES == (150, 200, 250, 300)

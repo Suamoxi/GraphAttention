@@ -13,8 +13,11 @@ IMAGE=${M47_10_IMAGE:-/softs/local_arm/singularity/images/pyg25.03.sif}
 PYTHON=${M47_10_PYTHON:-/scratch/coop/theret/avbpML_env/bin/python3}
 TRAIN=${M47_12_TRAIN_DIR:-/scratch/coop/theret/GraphAttention_runs/m47_10_relative_periodic/a3/train_s42}
 ROOT=${M47_12_ROOT:-/scratch/coop/theret/GraphAttention_runs/m47_12}
-TARGET=${1:?Stage target (50 or 100) required}
-[[ "$TARGET" == 50 || "$TARGET" == 100 ]]
+TARGET=${1:?Stage target required}
+case "$TARGET" in 50|100|150|200|250|300) ;; *) exit 2;; esac
+if (( TARGET > 100 )); then
+    test -n "${2:-}" || { echo "Extended stage requires existing P1 run ID" >&2; exit 2; }
+fi
 RUN_ID=${2:-$SLURM_JOB_ID}
 [[ "$RUN_ID" =~ ^[0-9]+$ ]]
 OUT="$ROOT/partition_scratch/job_$RUN_ID"
