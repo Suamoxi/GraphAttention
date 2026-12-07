@@ -1,6 +1,0 @@
-attention_edge_indices: {}
-x_meshgraphnet:
-  levels: 3
-  coarsening_factor: 2
-  k: 6
-  fine_knn: false  # Use native fine connectivity; true uses kNN at every scale.

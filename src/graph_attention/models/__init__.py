@@ -9,7 +9,6 @@ from .geometric_transformer import (
     GeometricSparseMultiheadAttention,
 )
 from .local_dit import LocalDiTGraphTransformer, LocalDiTMultiheadAttention
-from .meshgraphnet import MeshGraphNet
 from .physics_token_dit import PhysicsTokenDiTGraphTransformer, PhysicsTokenMultiheadAttention
 from .sparse_transformer import SparseGraphTransformer, SparseMultiheadAttention
 
@@ -24,7 +23,6 @@ __all__ = [
     "LocalDiTGraphTransformer",
     "LocalDiTMultiheadAttention",
     "NodeLinearBaseline",
-    "MeshGraphNet",
     "PhysicsTokenDiTGraphTransformer",
     "PhysicsTokenMultiheadAttention",
     "SparseGraphTransformer",

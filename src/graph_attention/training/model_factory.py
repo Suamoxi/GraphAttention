@@ -17,7 +17,6 @@ from graph_attention.models import (
     SparseGraphTransformer,
 )
 from graph_attention.models.periodic_full_dit import PeriodicFullDiTGraphTransformer
-from graph_attention.models.meshgraphnet import MeshGraphNet
 from graph_attention.tasks import NodeRegressionBatch
 
 _M8_TARGET = "graph_attention.models.SparseGraphTransformer"
@@ -28,7 +27,6 @@ _PERIODIC_FULL_DIT_TARGET = "graph_attention.models.periodic_full_dit.PeriodicFu
 _LOCAL_DIT_TARGET = "graph_attention.models.local_dit.LocalDiTGraphTransformer"
 _DINAT_DIT_TARGET = "graph_attention.models.dinat_dit.AlternatingDilatedGeometricDiT"
 _PHYSICS_TOKEN_DIT_TARGET = "graph_attention.models.physics_token_dit.PhysicsTokenDiTGraphTransformer"
-_MGN_TARGET = "graph_attention.models.meshgraphnet.MeshGraphNet"
 
 
 def instantiate_controlled_model(
@@ -40,29 +38,6 @@ def instantiate_controlled_model(
     """Instantiate a controlled model family with reproducible matched initialization."""
 
     target = str(model_cfg.get("_target_", ""))
-    if target == _MGN_TARGET:
-        torch.manual_seed(seed)
-        model = MeshGraphNet(
-            in_channels=probe.inputs.shape[1],
-            out_channels=probe.targets.shape[1],
-            hidden_dim=int(model_cfg.hidden_dim),
-            num_layers=int(model_cfg.num_layers),
-            spatial_dim=probe.coords.shape[1],
-            conditioning_channels=probe.conditioning.shape[1],
-            condition_embed_dim=int(model_cfg.get("condition_embed_dim", 128)),
-            multiscale=bool(model_cfg.get("multiscale", True)),
-            activation_checkpointing=bool(model_cfg.get("activation_checkpointing", False)),
-        )
-        if model.multiscale and "xmgn" not in probe.attention_edge_indices:
-            raise ValueError("multiscale MeshGraphNet requires geometry=x_meshgraphnet")
-        return model, {
-            "policy": "independent_seeded_meshgraphnet_initialization",
-            "shared_parameter_seed": seed,
-            "architecture_family": "x_meshgraphnet" if model.multiscale else "meshgraphnet",
-            "absolute_coordinate_embedding": False,
-            "coordinate_conditioning": "relative_displacement_only",
-            "activation_checkpointing": model.activation_checkpointing,
-        }
     if target in {_FULL_DIT_TARGET, _PERIODIC_FULL_DIT_TARGET, _LOCAL_DIT_TARGET, _DINAT_DIT_TARGET, _PHYSICS_TOKEN_DIT_TARGET}:
         return _instantiate_matched_dit(model_cfg, probe, seed=seed)
     if target not in {_M8_TARGET, _M9_TARGET, _M12_DILATED_TARGET}:
