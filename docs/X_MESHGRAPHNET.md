@@ -1,0 +1,68 @@
+# MeshGraphNet / X-MeshGraphNet Flow Matching baseline
+
+Reference: Nabian et al., X-MeshGraphNet (2024), https://arxiv.org/abs/2411.17164.
+
+This is a **mesh-native X-MGN-inspired adaptation**, not an exact reproduction of the
+PhysicsNeMo implementation. The input/output variables, time/regime conditioning
+values, task, data split, standardizers and sampling solver are unchanged.
+Both variants use the same seeded residual MeshGraphNet processor; only the
+connectivity differs. Conditioning uses the existing Fourier features with an
+additive node embedding instead of DiT adaLN. The final vector field is zero
+at initialization.
+
+- MGN: model=x_meshgraphnet model.multiscale=false geometry=local
+- X-MGN: model=x_meshgraphnet geometry=x_meshgraphnet
+- Point-cloud kNN at the fine level as well: geometry.x_meshgraphnet.fine_knn=true
+- Default: three nested levels, coarsening factor 2 per coordinate direction,
+  six nearest neighbours per coarse node, symmetrized, native fine edges.
+  The actual number of neighbours after symmetrization/union may exceed six.
+- Graph construction runs in the existing per-mesh collator cache. SciPy is
+  required only for kNN preprocessing (install project extra xmgn if missing).
+  Geometry construction is on CPU; no dense NxN distance matrix is built.
+- Periodic quotient uses the physical cubic box for kNN and the existing
+  nondimensional minimum-image relative displacement during forward passes.
+  Coarse representatives use a geometry-aligned voxel hierarchy, so fixed
+  topology is permutation-equivariant but the hierarchy is not equivariant
+  to arbitrary cyclic shifts of the physical field on a fixed lattice.
+- No partition execution, halo gradient aggregation or CAD sampling is added.
+  The current full-graph implementation uses native PyTorch index_add and
+  optional block checkpointing. Do not claim original X-MGN scalability or
+  optimized implementation speed from this initial baseline.
+- Coarse kNN may cross geometric obstacles on complex domains. Qualify new
+  geometries before using this topology beyond periodic/open HIT.
+
+## Isolated worktree
+
+Development is on the x-meshgraphnet branch. From the existing main checkout:
+
+    git fetch origin
+    git worktree add --track -b x-meshgraphnet /scratch/coop/theret/GraphAttention_xmgn origin/x-meshgraphnet
+
+If the local branch already exists, omit --track -b and use x-meshgraphnet
+instead of origin/x-meshgraphnet. Do not remove any worktree with active jobs.
+The training runner defaults to the dedicated path; set XMGN_REPO to override it.
+
+## Preflight
+
+From the repository in the target environment:
+
+    python -c "import scipy; print(scipy.__version__)"
+    PYTHONPATH=src:. python -m pytest -q -rs tests/unit/test_x_meshgraphnet.py
+
+SciPy-dependent tests skip when the package is missing; a skip is not a
+successful X-MGN qualification. CUDA smoke additionally requires a GPU.
+
+The existing synthetic scaling benchmark accepts mgn and xmgn with
+--backend index_add. Full and DiNAT keep their existing backend choices.
+Use identical side, batch, precision, warmup/repeats and checkpointing flags.
+The existing benchmark uses an open Cartesian graph and is not a physical
+accuracy or periodic M49 result. Store all outputs on scratch.
+
+## Training
+
+The dedicated xmgn_m49_train.slurm runs the M49 blocked split with the same
+periodic quotient, seed, FP32 settings and time scale. Default is a one-epoch
+pilot, batch one and gradient accumulation 16, keeping effective batch size
+16; checkpointing is enabled for memory. Compare actual peak memory and
+runtime before committing to a longer run. The same runner accepts either
+mgn or xmgn. No campaign is automatically submitted.

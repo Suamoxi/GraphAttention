@@ -17,6 +17,7 @@ from graph_attention.geometry import (
 )
 from graph_attention.tasks import NodeRegressionBatch, NodeRegressionTask
 from graph_attention.geometry.relative import edge_relative_displacement
+from graph_attention.geometry.x_meshgraphnet import build_xmgn_edge_index
 
 
 class GraphTaskCollator:
@@ -41,6 +42,13 @@ class GraphTaskCollator:
         self.attention_specifications = dict(
             geometry_cfg.get("attention_edge_indices", {})
         )
+        xmgn = geometry_cfg.get("x_meshgraphnet")
+        self.xmgn_specification = None if xmgn is None else dict(xmgn)
+        if self.xmgn_specification is not None and "xmgn" in self.attention_specifications:
+            raise ValueError("xmgn is a reserved topology name")
+        self.topology_names = tuple(self.attention_specifications)
+        if self.xmgn_specification is not None:
+            self.topology_names += ("xmgn",)
         self._prepared_mesh_cache: dict[int, Mesh] = {}
         self._attention_topology_cache: dict[int, dict[str, torch.Tensor]] = {}
 
@@ -60,15 +68,24 @@ class GraphTaskCollator:
                     prepared.mesh.num_nodes,
                     self.attention_specifications,
                 )
+                if self.xmgn_specification is not None:
+                    mesh = prepared.mesh
+                    length = None
+                    if mesh.metadata.get("periodic_endpoint_policy") == "periodic_quotient":
+                        length = float(mesh.metadata["periodic_box_lengths"][0])
+                    cached_attention["xmgn"] = build_xmgn_edge_index(
+                        mesh.coords, mesh.edge_index, periodic_length=length,
+                        **self.xmgn_specification,
+                    )
                 self._attention_topology_cache[mesh_key] = cached_attention
             per_sample_attention.append(cached_attention)
 
         batch = self.task.pack_and_prepare(prepared_samples, self.catalog)
-        if not self.attention_specifications:
+        if not self.topology_names:
             return batch
 
         packed_attention: dict[str, torch.Tensor] = {}
-        for name in self.attention_specifications:
+        for name in self.topology_names:
             parts = [
                 topologies[name] + int(offset)
                 for topologies, offset in zip(

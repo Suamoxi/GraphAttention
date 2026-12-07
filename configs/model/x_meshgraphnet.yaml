@@ -1,0 +1,10 @@
+_target_: graph_attention.models.meshgraphnet.MeshGraphNet
+in_channels: 5
+out_channels: 5
+hidden_dim: 128
+num_layers: 10
+spatial_dim: 3
+conditioning_channels: 1
+condition_embed_dim: 128
+multiscale: true
+activation_checkpointing: false
