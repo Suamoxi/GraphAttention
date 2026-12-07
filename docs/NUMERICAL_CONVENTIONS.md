@@ -779,3 +779,15 @@ minimum-image edge displacements; global blocks use qualified periodic
 FlexAttention canonical-order lookup and all-pairs softmax. Matched initial
 parameter tensors, numerical reference CUDA comparisons against tiled
 attention, rtol 3e-3 and atol 3e-4. Packed graphs do not interact.
+
+
+### M47.13 diagnostics
+
+Frozen FP32 Heun sampler; observer is read-only, extra forward calls on
+accepted and prescribed states. Parity checked against ordinary generation
+for first draw, rtol=atol=1e-4; failures marked for review. M50.4 FP64
+quadratic momentum power/rate conventions, excluding Nyquist planes in
+momentum projection; endpoint periodic correlation uses complex64 real
+FFT and FP64 normalization. Undefined phase/zero-variance rates are null.
+B2 single-graph mean correction preserves nonzero tangent modes to
+roundoff, mean path checked rtol=atol=1e-5. See M47_13_DIAGNOSTICS.md.

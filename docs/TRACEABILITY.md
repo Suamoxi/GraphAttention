@@ -2043,3 +2043,17 @@ layers or M51 tasks. Original manifests, optimizer/RNG and FP32
 checkpointed training preserved. New tests cover time matching and
 stage contract; target numerical and capacity qualification pending.
 See `docs/M47_12_LONG_CONTINUATION.md`.
+
+
+### M47.13 trajectory and ensemble investigation
+
+Evaluation-only extension of M47.10/M47.12. Reuse M50.4 quadratic
+polarization and accepted-state rate functions; see
+`scripts/m47_13_trajectory.py`, `scripts/m47_13_diversity.py`,
+`scripts/m47_13_campaign.py` and the opt-in evaluator probe.
+`tests/unit/test_m47_13.py` qualifies alignment, zero-mode covariance,
+PDF distances, periodic translation, phase concentration and mean shifts.
+`scripts/slurm/m47_13_submit.sh` selects independent trajectory, diversity
+and intervention phases; CPU preflight and afterany ZIP collection.
+Definitions, provenance and limitations in `docs/M47_13_DIAGNOSTICS.md`.
+Project hypotheses, target CUDA/runtime qualification pending.

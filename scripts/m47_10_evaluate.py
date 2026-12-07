@@ -123,8 +123,15 @@ def run(args):
         uref = float(dataset.case_definitions[args.case].reference_scales["U_ref"].value)
         anchor_raw = source[index[ids[0]]]
         common_grid = infer_cartesian_grid_3d(anchor_raw.mesh.coords.numpy(), periodic_endpoint_mode="drop_max")
+        probe = getattr(args, "ensemble_probe", None)
+        extra_ids = []
+        if probe is not None:
+            if args.arm != "a3":
+                raise ValueError("M47.13 requires unique periodic A3 geometry")
+            probe.setup(common_grid, dataset.case_definitions[args.case])
+            extra_ids = probe.training_ids(dataset, split, args.case)
         reference_rows, reference_pdfs = [], []
-        for sid in ids:
+        for sid in ids + extra_ids:
             raw = source[index[sid]]
             if raw.mesh is not anchor_raw.mesh:
                 if not torch.equal(raw.mesh.coords, anchor_raw.mesh.coords):
@@ -136,8 +143,12 @@ def run(args):
             row, pdf = diagnose(q, common_grid, common_grid, uref=uref, key="DNS/"+sid)
             if not row["velocity_diagnostics_available"] or row["unique_admissibility"]["density_or_internal_energy_invalid_fraction"] != 0:
                 raise RuntimeError("inadmissible validation DNS reference")
-            reference_rows.append(row)
-            reference_pdfs.append(pdf)
+            if sid in ids:
+                reference_rows.append(row)
+                reference_pdfs.append(pdf)
+            if probe is not None:
+                probe.reference("validation" if sid in ids else "training_thinned",
+                                sid, q, common_grid, row, pdf)
             del q, host, raw
         stage = "model_and_mesh"
         anchor = dataset[index[ids[0]]]
@@ -179,6 +190,8 @@ def run(args):
         if tuple(prepared.conditioning_names) != tuple(CONDITION_NAMES["mach_re"]):
             raise RuntimeError("unexpected physical conditioning")
         del host, anchor
+        if probe is not None:
+            probe.bind(grid, scalers, prepared, task, model, out)
         generated_rows, generated_pdfs = [], []
         started = time.perf_counter()
         stage = "generation"
@@ -190,9 +203,11 @@ def run(args):
             initial = torch.from_numpy(x0).to(device=device)
             del x0
             try:
-                result = task.sample_standardized(model, prepared, steps=args.steps,
-                    method="flow_ode", solver="heun", sampling_seed=SEED, sampling_keys=(key,),
-                    initial_source=initial, final_denoise=False, sampling_eps=0.0)
+                kwargs = dict(steps=args.steps, method="flow_ode", solver="heun",
+                    sampling_seed=SEED, sampling_keys=(key,), initial_source=initial,
+                    final_denoise=False, sampling_eps=0.0)
+                result = (task.sample_standardized(model, prepared, **kwargs)
+                          if probe is None else probe.sample(key, **kwargs))
             except ValueError as exc:
                 if str(exc) != "flow-matching sampler produced NaN or Inf values":
                     raise
@@ -211,8 +226,12 @@ def run(args):
                     np.save(out/"fields"/f"replicate_{j:04d}.npy", full, allow_pickle=False)
                 row, pdf = diagnose(full, grid, common_grid, uref=uref, key=key)
                 row["source_core_sha256"] = digest
+                if probe is not None:
+                    probe.endpoint(key, full, grid, row, pdf)
                 del q, full, result
             del initial
+            if probe is not None and row.get("sampling_failed"):
+                probe.failed(key, row)
             generated_rows.append(row)
             generated_pdfs.append(pdf)
             atomic_json(out/f"replicate_{j:04d}.json", row)
@@ -229,6 +248,8 @@ def run(args):
                                   "Velocity metrics require finite positive unique-grid density; invalid internal energy is separately reported.",
                                   "Spectra use raw periodic FFT within minimum Nyquist sphere; no projection or periodification.",
                                   "PDFs use deterministic 8192-node subsamples per realization, fixed DNS-standardized bins and tail counts."]}
+        if probe is not None:
+            probe.finish(result, reference_pdfs)
         atomic_json(out/"result.json", result)
         atomic_json(out/"status.json", {**status, "status": "complete"})
     except Exception as exc:

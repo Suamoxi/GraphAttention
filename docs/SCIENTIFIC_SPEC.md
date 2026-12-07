@@ -1216,3 +1216,18 @@ one-/two-hop attention, adaLN-Zero, initialization and FM objective
 unchanged. Global self pairs included. Restricted to the qualified periodic
 Cartesian quotient. Compare depth-matched sparse control when isolating
 connectivity. See M49_HYBRID_DINAT.md.
+
+
+### M47.13 generative path and diversity diagnostics
+
+Project adaptation: compare matched Gaussian-to-DNS linear reference
+probability paths with accepted Heun states and the learned tangent on
+both distributions. Diagnose momentum Helmholtz rates and alignment,
+zero-mode ensemble variance rates, marginal/joint conservative PDFs,
+physical velocity when density is positive, and translation-aware
+endpoint diversity. Separate training-thinned descriptive reference from
+validation; do not touch test. Project hypothesis: prescribed training-only
+global mean trajectories may improve fluctuation statistics. B1 endpoint
+shift and B2 constant global tangent correction are opt-in inference
+ablations, not Navier-Stokes-time conservation. No change to training.
+See M47_13_DIAGNOSTICS.md.
