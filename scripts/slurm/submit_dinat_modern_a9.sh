@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 test "$(git branch --show-current)" = dinat-modernization
 test -z "$(git status --porcelain)"
+export DINAT_MODERN_REPO=$(pwd -P)
 export DINAT_A9_SHA=$(git rev-parse HEAD)
 export DINAT_MODERN_EPOCHS=500
 ROOT="${DINAT_MODERN_ROOT:-/scratch/coop/theret/GraphAttention_runs/dinat_modernization}"

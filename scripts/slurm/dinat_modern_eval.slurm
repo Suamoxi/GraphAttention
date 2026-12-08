@@ -16,7 +16,7 @@ IMAGE=${DINAT_MODERN_IMAGE:-/softs/local_arm/singularity/images/pyg25.03.sif}
 PYTHON=${DINAT_MODERN_PYTHON:-/scratch/coop/theret/avbpML_env/bin/python3}
 EPOCH=${DINAT_MODERN_EVAL_EPOCH:-25}
 STEPS=${DINAT_MODERN_EVAL_STEPS:-50}
-IDX=${SLURM_ARRAY_TASK_ID:?Submit with sbatch --array=0-7}
+IDX=${SLURM_ARRAY_TASK_ID:?Submit with sbatch --array=0-7 or --array=9}
 [[ "$IDX" =~ ^[0-79]$ ]]
 case "$STEPS" in 50|100|200) ;; *) echo "Unsupported steps"; exit 2;; esac
 [[ "$EPOCH" =~ ^[1-9][0-9]{0,3}$ ]] && (( EPOCH <= 1000 ))

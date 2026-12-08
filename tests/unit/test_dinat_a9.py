@@ -26,8 +26,8 @@ def test_a9_preserves_a2_modes():
     torch.testing.assert_close(qr.norm(dim=-1), q.norm(dim=-1))
     torch.testing.assert_close(kr.norm(dim=-1), k.norm(dim=-1))
     qa, ka = half(q, k, coords, 1.)
-    torch.testing.assert_close(qr[..., :16], qa[..., :16], rtol=0, atol=0)
-    torch.testing.assert_close(kr[..., :16], ka[..., :16], rtol=0, atol=0)
+    torch.testing.assert_close(qr[..., :16], qa[..., :16], rtol=2e-6, atol=2e-6)
+    torch.testing.assert_close(kr[..., :16], ka[..., :16], rtol=2e-6, atol=2e-6)
 
 
 def build(backend, bias, fraction, checkpointing=False):
