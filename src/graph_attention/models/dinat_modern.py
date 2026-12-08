@@ -52,7 +52,7 @@ class ContinuousRoPE(nn.Module):
         if not self.pairs:
             raise ValueError("rope_fraction must select at least one pair")
         wavelengths = validate_wavelengths(wavelengths)
-        if direction_scheme not in ("mixed", "tetrahedral"):
+        if direction_scheme not in ("mixed", "tetrahedral", "mixed_a2_extended"):
             raise ValueError("invalid rope_direction_scheme")
         self.direction_scheme = direction_scheme
         if direction_scheme == "tetrahedral":
@@ -88,6 +88,41 @@ class ContinuousRoPE(nn.Module):
             (0, 1, 1), (1, -1, 0), (1, 0, -1), (0, 1, -1),
             (1, 1, 1), (1, -1, 1), (1, 1, -1), (-1, 1, 1),
         ]
+        if direction_scheme == "mixed_a2_extended":
+            if (heads, head_dim, spatial_dim, self.pairs) != (4, 32, 3, 16):
+                raise ValueError("A9 extension requires four 32-channel 3D heads and full RoPE")
+            # Keep A2's eight wavevectors bit-for-bit. Fill the second bank
+            # from the same direction/wavelength library, avoiding duplicate
+            # reciprocal-lattice modes (up to sign) in the unit reference box.
+            # Frequencies remain physical; phases() still snaps to the actual
+            # parent period at execution time.
+            def wave(index, m):
+                d = torch.tensor(directions[index % len(directions)], dtype=torch.float64)
+                return d / d.norm() * (2 * pi / wavelengths[m % len(wavelengths)])
+            def unit_key(w):
+                mode = (w / (2 * pi)).round().to(torch.int64)
+                if not mode.any():
+                    axis = w.abs().argmax()
+                    mode[axis] = w[axis].sign().to(torch.int64)
+                key = tuple(mode.tolist())
+                return min(key, tuple(-v for v in key))
+            rows = []
+            for h in range(heads):
+                row = [wave(h * 8 + m, m) for m in range(8)]
+                used = {unit_key(w) for w in row}
+                for j in range(len(directions) * len(wavelengths)):
+                    candidate = wave(heads * 8 + h * 8 + j, 8 + j)
+                    key = unit_key(candidate)
+                    if key not in used:
+                        row.append(candidate)
+                        used.add(key)
+                    if len(row) == self.pairs:
+                        break
+                if len(row) != self.pairs:
+                    raise ValueError("not enough distinct unit-box modes for A9")
+                rows.append(torch.stack(row))
+            self.register_buffer("wavevectors", torch.stack(rows).float())
+            return
         waves = []
         for h in range(heads):
             for m in range(self.pairs):

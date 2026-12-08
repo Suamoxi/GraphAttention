@@ -27,6 +27,7 @@ from .sparse_transformer import (
     _build_dgl_sparse_adjacency,
     _build_torch_sparse_topology,
     _validate_edge_index,
+    _validate_hidden_inputs,
     _validate_model_inputs,
 )
 
@@ -73,12 +74,37 @@ class DiNATDiTMultiheadAttention(GeometricSparseMultiheadAttention):
         *,
         edge_index: torch.Tensor,
         batch_index: torch.Tensor | None,
-        edge_displacement: torch.Tensor,
+        edge_displacement: torch.Tensor | None,
         sparse_adj: object | None = None,
         coords: torch.Tensor | None = None,
         periodic_length: float | None = None,
     ) -> torch.Tensor:
         del batch_index
+        if self.geometry_mlp is None:
+            if edge_displacement is not None:
+                raise ValueError("bias-free DiNAT must not construct edge displacements")
+            # Dispatch through the existing sparse attention implementation.
+            # No geometry MLP, bias tensor or edge-expanded rotary features.
+            def pure_forward(x):
+                _validate_hidden_inputs(x, expected_channels=self.hidden_dim,
+                                        parameter=self.qkv.weight)
+                _validate_edge_index(edge_index, num_nodes=x.shape[0], device=x.device)
+                return self._forward_validated(
+                    x, edge_index, score_bias=None, sparse_adj=sparse_adj,
+                    coords=coords, periodic_length=periodic_length,
+                )
+            if (
+                self.sparse_attention_backend in {"torch_sparse", "torch_sparse_triton"}
+                and inputs.device.type == "cuda"
+                and torch.is_autocast_enabled("cuda")
+                and torch.get_autocast_dtype("cuda") == torch.bfloat16
+                and self.qkv.weight.dtype == torch.float32
+                and inputs.dtype in (torch.float32, torch.bfloat16)
+            ):
+                with torch.autocast("cuda", enabled=False):
+                    output = pure_forward(inputs.float())
+                return output.to(torch.bfloat16)
+            return pure_forward(inputs)
         # Hybrid BF16 AMP: retain the existing FP32 CSR attention implementation
         # (including geometric bias, QKV, softmax and output projection).
         # This boundary is specific to DiNAT's CSR backends; no sparse kernel
@@ -234,7 +260,7 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
 
         if self.modernization:
             raise RuntimeError("modernization already configured")
-        if relative_bias_mode not in ("displacement", "distance", "fourier"):
+        if relative_bias_mode not in ("displacement", "distance", "fourier", "none"):
             raise ValueError("invalid relative_bias_mode")
         if ffn_type not in ("gelu", "swiglu"):
             raise ValueError("invalid ffn_type")
@@ -242,12 +268,14 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
         if not isfinite(fraction) or not 0 <= fraction <= 1:
             raise ValueError("rope_fraction must lie in [0, 1]")
         waves = validate_wavelengths(positional_wavelengths)
-        if rope_direction_scheme not in ("mixed", "tetrahedral"):
+        if rope_direction_scheme not in ("mixed", "tetrahedral", "mixed_a2_extended"):
             raise ValueError("invalid rope_direction_scheme")
         if rope_direction_scheme == "tetrahedral" and (not fraction or rope_periodic_mode_scales is None):
             raise ValueError("tetrahedral RoPE requires a nonzero rotary fraction and explicit scales")
-        if rope_direction_scheme == "mixed" and rope_periodic_mode_scales is not None:
+        if rope_direction_scheme != "tetrahedral" and rope_periodic_mode_scales is not None:
             raise ValueError("mixed RoPE does not use tetrahedral scales")
+        if relative_bias_mode == "none" and not fraction:
+            raise ValueError("bias-free modernization requires RoPE")
         if not (qk_norm or fraction or relative_bias_mode != "displacement" or ffn_type != "gelu"):
             return
         if self.use_absolute_coordinate_embedding:
@@ -263,7 +291,9 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
                     direction_scheme=rope_direction_scheme,
                     periodic_mode_scales=rope_periodic_mode_scales,
                 )
-            if relative_bias_mode != "displacement":
+            if relative_bias_mode == "none":
+                attn.geometry_mlp = None
+            elif relative_bias_mode != "displacement":
                 attn.relative_bias_extension = RelativeBiasExtension(
                     self.spatial_dim, attn.num_heads, relative_bias_mode, waves,
                 )
@@ -277,10 +307,11 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
         # Keep the old mixed-direction initialization/checkpoint metadata
         # byte-compatible; record the new options only for the new scheme.
         if rope_direction_scheme != "mixed":
-            self.modernization.update(
-                rope_direction_scheme=rope_direction_scheme,
-                rope_periodic_mode_scales=[list(row) for row in rope_periodic_mode_scales],
-            )
+            self.modernization["rope_direction_scheme"] = rope_direction_scheme
+            if rope_direction_scheme == "tetrahedral":
+                self.modernization["rope_periodic_mode_scales"] = [
+                    list(row) for row in rope_periodic_mode_scales
+                ]
 
     def require_legacy_partition_execution(self):
         # The M41 executors add coordinate_projection unconditionally. They
@@ -438,10 +469,14 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
             conditioning=conditioning,
         )
 
-        displacements = {
-            hop: edge_relative_displacement(coords,edges,periodic_length=periodic_length)
-            for hop,edges in topologies.items()
-        }
+        displacements = (
+            dict.fromkeys(topologies)
+            if self.modernization.get("relative_bias_mode") == "none"
+            else {
+                hop: edge_relative_displacement(coords,edges,periodic_length=periodic_length)
+                for hop,edges in topologies.items()
+            }
+        )
         sparse_adjs = dict.fromkeys(topologies)
         for hop,edges in topologies.items():
             if self.sparse_attention_backend == "dgl":
@@ -474,7 +509,7 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
                 def rematerialized_block(
                     state: torch.Tensor,
                     condition: torch.Tensor,
-                    displacement: torch.Tensor,
+                    displacement: torch.Tensor | None,
                     rotary_coordinates: torch.Tensor | None,
                     *,
                     fixed_periodic_length=periodic_length,

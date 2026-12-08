@@ -16,10 +16,13 @@ REF=${DINAT_MODERN_REFERENCE_RUN:-/scratch/coop/theret/GraphAttention_runs/m49/t
 IMAGE=${DINAT_MODERN_IMAGE:-/softs/local_arm/singularity/images/pyg25.03.sif}
 PYTHON=${DINAT_MODERN_PYTHON:-/scratch/coop/theret/avbpML_env/bin/python3}
 IDX=${SLURM_ARRAY_TASK_ID:?Submit as an array}
-[[ "$IDX" =~ ^[0-7]$ ]]
+[[ "$IDX" =~ ^[0-79]$ ]]
 cd "$REPO"
 test "$(git branch --show-current)" = dinat-modernization
 test -z "$(git status --porcelain)"
+if [[ "$IDX" == 9 ]]; then
+    test "$(git rev-parse HEAD)" = "${DINAT_A9_SHA:?freeze A9 revision}"
+fi
 test -e "$IMAGE"
 test -x "$PYTHON"
 mkdir -p "$ROOT/qualification"
@@ -28,6 +31,11 @@ printf 'arm=a%s git_sha=%s report=%s\n' "$IDX" "$(git rev-parse HEAD)" "$REPORT"
 nvidia-smi
 source "$REPO/scripts/slurm/dinat_modern_container.sh"
 dinat_modern_verify_container_git
+if [[ "$IDX" == 9 ]]; then
+    singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" \
+        --env "PYTHONDONTWRITEBYTECODE=1" "$IMAGE" "$PYTHON" -m pytest -q -p no:cacheprovider \
+        tests/unit/test_dinat_a9.py
+fi
 singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" --env OMP_NUM_THREADS=4 \
     "$IMAGE" "$PYTHON" -u -m scripts.dinat_modern_campaign benchmark \
     --arm "a$IDX" --reference-run "$REF" --output "$REPORT"

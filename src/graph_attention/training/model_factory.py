@@ -306,6 +306,10 @@ def _instantiate_matched_dit(
         torch.manual_seed(seed + 2)
         dinat_dit.configure_modernization(**modern_options)
         metadata["modernization"] = dict(dinat_dit.modernization)
+        if modern_options["relative_bias_mode"] == "none":
+            metadata["coordinate_conditioning"] = "relative_rope_only"
+            metadata["geometry_parameter_names"] = []
+            metadata["geometry_parameter_seed"] = None
         metadata["modernization_parameter_seed"] = seed + 2
         metadata["policy"] = "matched_legacy_dinat_then_modernization"
     return dinat_dit, metadata
