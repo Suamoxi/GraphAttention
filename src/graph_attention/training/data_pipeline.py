@@ -17,6 +17,7 @@ from graph_attention.geometry import (
 )
 from graph_attention.tasks import NodeRegressionBatch, NodeRegressionTask
 from graph_attention.geometry.relative import edge_relative_displacement
+from graph_attention.geometry.cartesian import periodic_cartesian_shell_edge_index
 
 
 class GraphTaskCollator:
@@ -55,11 +56,24 @@ class GraphTaskCollator:
             mesh_key = id(prepared.mesh)
             cached_attention = self._attention_topology_cache.get(mesh_key)
             if cached_attention is None:
-                cached_attention = build_attention_edge_indices(
-                    prepared.mesh.edge_index,
-                    prepared.mesh.num_nodes,
-                    self.attention_specifications,
-                )
+                if prepared.mesh.metadata.get("cedar_unique_cartesian"):
+                    side = int(prepared.mesh.metadata["unique_grid_shape"][0])
+                    # This shortcut is restricted to certified canonical CEDAR
+                    # meshes constructed by the manifest-backed reader.
+                    cached_attention = {}
+                    two = None
+                    for name, kind in self.attention_specifications.items():
+                        if kind != "exact_two_hop":
+                            raise ValueError("CEDAR fast path supports exact_two_hop only")
+                        if two is None:
+                            two = periodic_cartesian_shell_edge_index(side, 2)
+                        cached_attention[name] = two
+                else:
+                    cached_attention = build_attention_edge_indices(
+                        prepared.mesh.edge_index,
+                        prepared.mesh.num_nodes,
+                        self.attention_specifications,
+                    )
                 self._attention_topology_cache[mesh_key] = cached_attention
             per_sample_attention.append(cached_attention)
 
@@ -69,6 +83,9 @@ class GraphTaskCollator:
 
         packed_attention: dict[str, torch.Tensor] = {}
         for name in self.attention_specifications:
+            if len(per_sample_attention) == 1 and prepared_samples[0].mesh.metadata.get("cedar_unique_cartesian"):
+                packed_attention[name] = per_sample_attention[0][name]
+                continue
             parts = [
                 topologies[name] + int(offset)
                 for topologies, offset in zip(
@@ -242,6 +259,15 @@ def _sample_with_graph_connectivity(sample: Sample) -> Sample:
     mesh = sample.mesh
     if mesh.edge_index.shape[1] > 0:
         return sample
+
+    if mesh.metadata.get("cedar_unique_cartesian"):
+        shape = tuple(mesh.metadata["unique_grid_shape"])
+        if len(shape) != 3 or shape != (shape[0],)*3 or mesh.num_nodes != shape[0]**3:
+            raise ValueError("invalid certified CEDAR cubic shape")
+        if mesh.metadata.get("periodic_endpoint_policy") != "periodic_quotient":
+            raise ValueError("CEDAR periodic metadata missing")
+        edge_index = periodic_cartesian_shell_edge_index(shape[0], 1)
+        return replace(sample, mesh=replace(mesh, edge_index=edge_index))
 
     raw_grid_shape = mesh.metadata.get("grid_shape_2d")
     if raw_grid_shape is not None:

@@ -91,6 +91,20 @@ def run_generative_generation(
     if diagnostic_sampler is not None and (not cfg.output_name or cfg.overwrite):
         raise ValueError("diagnostic sampling requires a separate non-overwriting output name")
 
+    cedar_resolution = cfg.get("cedar_target_resolution", None)
+    cedar_transfer = None
+    if cedar_resolution is not None:
+        if str(source_cfg.data._target_) != "graph_attention.data.cedar.CEDARMultiresolutionDataset":
+            raise ValueError("resolution override is restricted to the certified CEDAR dataset")
+        if type(cedar_resolution) is not int or cedar_resolution not in (32, 64, 128):
+            raise ValueError("invalid CEDAR target resolution")
+        if str(cfg.get("reference_split", "test")) != "validation" or cfg.overwrite or not cfg.output_name:
+            raise ValueError("CEDAR resolution evaluation requires validation, distinct output_name, no overwrite")
+        cedar_transfer = dict(training_resolution=int(source_cfg.data.resolution),
+                              inference_resolution=cedar_resolution,
+                              dataset_manifest_sha256=str(source_cfg.data.manifest_sha256),
+                              scaler_source="source training run, never refitted")
+        source_cfg.data.resolution = cedar_resolution
     dataset = instantiate(source_cfg.data)
     if not hasattr(dataset, "field_catalog"):
         raise TypeError("configured dataset must expose a field_catalog")
@@ -189,6 +203,9 @@ def run_generative_generation(
                           if device.type == "cuda" else None)
     peak_reserved_gib = (torch.cuda.max_memory_reserved(device) / 1024**3
                          if device.type == "cuda" else None)
+    if cedar_transfer is not None:
+        artifact["cedar_resolution_transfer"] = cedar_transfer
+        generation["cedar_resolution_transfer"] = cedar_transfer
     if diagnostic_source_distribution is not None:
         artifact["initial_state_distribution"] = diagnostic_source_distribution
         generation["initial_state_distribution"] = diagnostic_source_distribution

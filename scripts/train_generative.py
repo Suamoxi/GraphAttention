@@ -153,10 +153,16 @@ def run_generative_training(cfg: DictConfig, *, m49_resume_migration: bool = Fal
     group_key = None if raw_group_key is None else str(raw_group_key)
     group_ids = dataset_group_ids(dataset, sample_ids, group_key)
     explicit_split_file = settings.get("split_manifest_file", None)
+    allow_empty_test = settings.get("allow_empty_test", False)
+    if not isinstance(allow_empty_test, bool):
+        raise TypeError("allow_empty_test must be boolean")
+    if allow_empty_test and (explicit_split_file is None or evaluate_test):
+        raise ValueError("empty test opt-in requires explicit membership and evaluate_test=false")
     excluded_ids: tuple[str, ...] = ()
     if explicit_split_file is not None:
         split, excluded_ids = load_explicit_split_manifest(
             str(explicit_split_file), sample_ids, group_ids,
+            allow_empty_test=allow_empty_test,
         )
     else:
         split = make_grouped_split_manifest(
@@ -168,7 +174,7 @@ def run_generative_training(cfg: DictConfig, *, m49_resume_migration: bool = Fal
         )
     if not split.validation_ids:
         raise ValueError("configured split produced an empty validation set")
-    if not split.test_ids:
+    if not split.test_ids and not allow_empty_test:
         raise ValueError("configured split produced an empty test set")
 
     index_by_id = {sample_id: index for index, sample_id in enumerate(sample_ids)}

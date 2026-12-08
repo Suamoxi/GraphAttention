@@ -151,6 +151,8 @@ def load_explicit_split_manifest(
     path: str | Path,
     sample_ids: tuple[str, ...],
     group_ids: tuple[str, ...],
+    *,
+    allow_empty_test: bool = False,
 ) -> tuple[SplitManifest, tuple[str, ...]]:
     """Read fixed membership, including explicitly excluded buffer samples.
 
@@ -178,7 +180,7 @@ def load_explicit_split_manifest(
             f"explicit split inventory mismatch: missing={sorted(missing)}, "
             f"unexpected={sorted(unexpected)}"
         )
-    if not manifest.validation_ids or not manifest.test_ids:
-        raise ValueError("explicit split requires nonempty validation and test sets")
+    if not manifest.validation_ids or (not manifest.test_ids and not allow_empty_test):
+        raise ValueError("explicit split requires nonempty validation and test sets (unless test explicitly disabled)")
     _assert_group_disjoint(manifest, sample_ids, group_ids)
     return manifest, excluded

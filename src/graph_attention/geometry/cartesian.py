@@ -51,3 +51,30 @@ def _positive_int(value: object, name: str) -> int:
     if result <= 0:
         raise ValueError(f"{name} must be positive")
     return result
+
+
+
+def periodic_cartesian_shell_edge_index(side: int, hop: int) -> torch.Tensor:
+    """Exact Manhattan-distance shell on a canonical unique cubic torus.
+
+    C-order node id (i*side+j)*side+k. Only shortest-path distances one
+    and two are needed by A9; side>=5 guarantees all offsets are distinct.
+    Direct enumeration avoids constructing the length-two walk candidates.
+    """
+    from itertools import product
+
+    side = _positive_int(side, "side")
+    if side < 5 or hop not in (1, 2):
+        raise ValueError("periodic Cartesian shells require side>=5 and hop=1 or 2")
+    offsets = [d for d in product(range(-hop, hop+1), repeat=3)
+               if sum(abs(v) for v in d) == hop]
+    nodes = side**3
+    grid = torch.arange(nodes, dtype=torch.long).reshape(side, side, side)
+    edges = torch.empty((2, len(offsets)*nodes), dtype=torch.long)
+    source = grid.reshape(-1)
+    for i, offset in enumerate(offsets):
+        section = slice(i*nodes, (i+1)*nodes)
+        edges[0, section].copy_(source)
+        edges[1, section].copy_(torch.roll(
+            grid, shifts=tuple(-v for v in offset), dims=(0, 1, 2)).reshape(-1))
+    return edges
