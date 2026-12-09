@@ -8,12 +8,19 @@ test -s "$OUT/jobs.txt"
 JOBS=$(cut -d= -f2 "$OUT/jobs.txt" | paste -sd, -)
 sacct -j "$JOBS" -P --format=JobID,JobName,State,Elapsed,ExitCode,AllocTRES > "$OUT/job_accounting.txt"
 DEST=$(mktemp -d "$BASE/mixed_report_$(date +%Y%m%d_%H%M%S)_XXXXXX")
+# Copy a snapshot of text artifacts so actively appended Slurm logs do not
+# make tar fail with "file changed as we read it". Exclude temporary files.
 (
     cd "$OUT"
     find . -type f \( -name '*.json' -o -name '*.csv' -o -name '*.yaml' -o -name '*.txt' -o -name '*.out' -o -name '*.err' \) \
         -not -path './cache/*' -not -path './locks/*' -print0 |
-        tar --null -T - -cf -
-) | tar -xf - -C "$DEST"
+    while IFS= read -r -d '' p; do
+        mkdir -p "$DEST/$(dirname "$p")"
+        if ! cp -- "$p" "$DEST/$p"; then
+            printf 'Skipped concurrently replaced file: %s\n' "$p" >&2
+        fi
+    done
+)
 (
     cd "$OUT"
     find training -type f -name 'epoch_*.pt' -printf '%p %s bytes\n' | sort
