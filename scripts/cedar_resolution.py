@@ -77,6 +77,10 @@ def checked(args):
         raise ValueError("preflight does not match the dataset/revision")
     cfg, _, _, refs = reference(REFERENCE)
     model = model_config(cfg, "a9")
+    # The uncheckpointed 128^3 qualification exhausted the GH200 memory.
+    # Retain the original execution policy at 32^3 and 64^3. Use the same
+    # resolution-specific policy in qualification and production training.
+    model.activation_checkpointing = args.side == 128
     cfg.model = model
     cfg.data = data_cfg(args.manifest,args.side)
     ds = instantiate(cfg.data)
@@ -102,7 +106,8 @@ def qualify(args):
     report = dict(status="running", stage="data", git=git,
                   manifest_sha256=MANIFEST_SHA, split_sha256=sha256(args.out/"split_manifest.json"),
                   reference_sha256=refs, resolution=args.side, microbatch=1,
-                  activation_checkpointing=False, runtime=collect_runtime_provenance())
+                  activation_checkpointing=bool(cfg.model.activation_checkpointing),
+                  runtime=collect_runtime_provenance())
     write(report_path, report)
     try:
         if not torch.cuda.is_available():
@@ -137,6 +142,8 @@ def qualify(args):
         problem = task.make_validation_problem(scaled)
         model, meta = instantiate_controlled_model(cfg.model,task.make_model_probe(problem),seed=int(cfg.seed))
         model = model.to(device=device,dtype=torch.float32)
+        if bool(model.activation_checkpointing) != report["activation_checkpointing"]:
+            raise ValueError("model checkpointing differs from qualification policy")
         report.update(parameters=sum(p.numel() for p in model.parameters()), initialization=meta)
         report["stage"]="forward"
         write(report_path,report)
@@ -206,12 +213,14 @@ def train(args):
             or row["split_sha256"] != sha256(args.out/"split_manifest.json")
             or row["reference_sha256"] != refs
             or row["runtime"] != collect_runtime_provenance()
-            or row["microbatch"] != 1 or row["activation_checkpointing"]
+            or row["resolution"] != args.side or row["microbatch"] != 1
+            or row["activation_checkpointing"] != bool(cfg.model.activation_checkpointing)
             or row["training"]["status"] != "ok"):
         raise ValueError("training requires matching successful real-mesh memory qualification")
     if args.epochs < 25 or args.epochs % 25 or not 1 <= args.accumulation <= 30:
         raise ValueError("epochs must be a positive multiple of 25; accumulation in [1,30]")
-    cfg.run_name = f"cedar_re94_a9_n{args.side}_b1_a{args.accumulation}_seed42"
+    suffix = "_actrue" if cfg.model.activation_checkpointing else ""
+    cfg.run_name = f"cedar_re94_a9_n{args.side}_b1_a{args.accumulation}_seed42{suffix}"
     cfg.generative.output_root = str(args.out/"training")
     cfg.generative.split_manifest_file = str(args.out/"split_manifest.json")
     cfg.generative.group_metadata_key = "parent_id"
