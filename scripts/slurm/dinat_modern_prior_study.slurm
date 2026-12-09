@@ -1,0 +1,97 @@
+#!/bin/bash
+#SBATCH --job-name=dinat_modern_prior_study
+#SBATCH --partition=grace
+#SBATCH --gres=gpu:1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=32G
+#SBATCH --time=03:00:00
+#SBATCH --output=/scratch/coop/theret/GraphAttention_runs/%x_%A_%a.out
+#SBATCH --error=/scratch/coop/theret/GraphAttention_runs/%x_%A_%a.err
+set -euo pipefail
+
+REPO=${DINAT_MODERN_REPO:-/scratch/coop/theret/GraphAttention_modern}
+ROOT=${DINAT_MODERN_ROOT:-/scratch/coop/theret/GraphAttention_runs/dinat_modernization}
+IMAGE=${DINAT_MODERN_IMAGE:-/softs/local_arm/singularity/images/pyg25.03.sif}
+PYTHON=${DINAT_MODERN_PYTHON:-/scratch/coop/theret/avbpML_env/bin/python3}
+TRAIN_ROOT="$ROOT/training"
+REF="$TRAIN_ROOT/dinat_modern_a7_periodic_fp32_h128_l10_h4_b8_a2_seed42_blocked50"
+PROFILE="$ROOT/qualification/momentum_prior_repartition_v1.json"
+MODE=${1:?Use inference, qualify, train or eval}
+IDX=${SLURM_ARRAY_TASK_ID:?Submit via the prior study launcher}
+[[ "$IDX" =~ ^[0-9]+$ ]]
+EXPECTED=${DINAT_PRIOR_STUDY_SHA:?Freeze the campaign revision}
+cd "$REPO"
+test "$(git branch --show-current)" = dinat-modernization
+test "$(git rev-parse HEAD)" = "$EXPECTED"
+test -z "$(git status --porcelain)"
+test -f .git
+test -s "$PROFILE"
+source "$REPO/scripts/slurm/dinat_modern_container.sh"
+dinat_modern_verify_container_git
+export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-4}"
+export MKL_NUM_THREADS="$OMP_NUM_THREADS"
+
+run_python() {
+    singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" \
+        --env PYTHONDONTWRITEBYTECODE=1 "$IMAGE" "$PYTHON" -u "$@"
+}
+run_name() {
+    printf 'dinat_modern_%s_periodic_fp32_h128_l10_h4_b8_a2_seed42_blocked50' "$1"
+}
+
+case "$MODE" in
+    inference)
+        ((IDX>=0 && IDX<12))
+        VARIANTS=(p1 p2)
+        ARMS=(a2 a7)
+        EPOCHS=(400 450 475)
+        VARIANT=${VARIANTS[$((IDX/6))]}
+        ARM=${ARMS[$(((IDX%6)/3))]}
+        EPOCH=${EPOCHS[$((IDX%3))]}
+        RUN="$TRAIN_ROOT/$(run_name "$ARM")"
+        echo "$VARIANT $ARM epoch=$EPOCH sha=$EXPECTED"
+        run_python -m scripts.dinat_modern_prior_repartition self-test
+        run_python -m scripts.dinat_modern_prior_repartition generate \
+            --run-dir "$RUN" --profile "$PROFILE" --epoch "$EPOCH" --variant "$VARIANT"
+        ;;
+    qualify|train)
+        ((IDX>=0 && IDX<2))
+        VARIANTS=(p4 h1)
+        VARIANT=${VARIANTS[$IDX]}
+        RUN="$TRAIN_ROOT/$(run_name "$VARIANT")"
+        if [[ "$MODE" == qualify ]]; then
+            REPORT="$ROOT/qualification/prior_study_memory_${SLURM_ARRAY_JOB_ID}_${VARIANT}.json"
+            COMMAND=benchmark
+        else
+            JOB=${DINAT_PRIOR_STUDY_MEMORY_JOB:?Specify the completed qualification array}
+            [[ "$JOB" =~ ^[0-9]+$ ]]
+            REPORT="$ROOT/qualification/prior_study_memory_${JOB}_${VARIANT}.json"
+            test -s "$REPORT"
+            mkdir -p "$TRAIN_ROOT"
+            exec 9>"$RUN.lock"
+            flock -n 9 || { echo "Run already has a writer" >&2; exit 2; }
+            test ! -e "$RUN" || { echo "Existing run, refusing overwrite: $RUN" >&2; exit 2; }
+            COMMAND=train
+        fi
+        echo "$MODE $VARIANT sha=$EXPECTED report=$REPORT"
+        run_python -m scripts.dinat_modern_prior_training "$COMMAND" \
+            --variant "$VARIANT" --reference-run "$REF" --profile "$PROFILE" \
+            --output-root "$TRAIN_ROOT" --report "$REPORT"
+        if [[ "$MODE" == train ]]; then
+            for name in last.pt best.pt epoch_0500.pt summary.json history.csv resolved_config.yaml standardizers.pt dataset_split_manifest.json; do
+                test -s "$RUN/$name"
+            done
+        fi
+        ;;
+    eval)
+        ((IDX>=0 && IDX<20))
+        VARIANTS=(p4 h1)
+        VARIANT=${VARIANTS[$((IDX/10))]}
+        EPOCH=$(((IDX%10+1)*50))
+        RUN="$TRAIN_ROOT/$(run_name "$VARIANT")"
+        test -s "$RUN/$(printf 'epoch_%04d.pt' "$EPOCH")"
+        echo "$VARIANT epoch=$EPOCH sha=$EXPECTED"
+        run_python -m scripts.evaluate_m49_generation --run-dir "$RUN" --epoch "$EPOCH" --steps 50 --boundary
+        ;;
+    *) echo "Invalid stage $MODE" >&2; exit 2 ;;
+esac
