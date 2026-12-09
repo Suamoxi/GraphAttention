@@ -177,6 +177,7 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
         ffn_type: str = "gelu",
         rope_direction_scheme: str = "mixed",
         rope_periodic_mode_scales: Sequence[Sequence[int]] | None = None,
+        helmholtz_momentum_scale: Sequence[float] | None = None,
     ) -> None:
         # Sparse geometric attention does not use dense SDPA, but this argument
         # keeps the same public configuration contract as the other DiT models.
@@ -233,6 +234,7 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
         ] = {}
 
         self.modernization = {}
+        self.helmholtz_input = None
         self.configure_modernization(
             qk_norm=qk_norm, rope_fraction=rope_fraction,
             positional_wavelengths=positional_wavelengths,
@@ -240,6 +242,20 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
             rope_direction_scheme=rope_direction_scheme,
             rope_periodic_mode_scales=rope_periodic_mode_scales,
         )
+
+        if helmholtz_momentum_scale is not None:
+            self.configure_helmholtz_input(helmholtz_momentum_scale)
+
+    def configure_helmholtz_input(self, momentum_scale):
+        """Install H1 before moving the model or constructing its optimizer."""
+        from graph_attention.geometry.periodic_helmholtz import HelmholtzInputFeatures
+
+        if (self.helmholtz_input is not None or self.in_channels != 5
+            or self.out_channels != 5 or self.spatial_dim != 3
+            or self.use_absolute_coordinate_embedding or self.activation_checkpointing
+            or self.modernization.get("rope_direction_scheme") != "tetrahedral"):
+            raise ValueError("H1 requires the five-channel standard-forward A7 backbone")
+        self.helmholtz_input = HelmholtzInputFeatures(self.hidden_dim,momentum_scale)
 
     def set_block_memory_observer(
         self, observer: Callable[[int], None] | None,
@@ -454,6 +470,12 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
                 name,raw_edges,num_nodes=inputs.shape[0])
 
         hidden = self.input_projection(inputs)
+        if self.helmholtz_input is not None:
+            if periodic_length is None:
+                raise ValueError("H1 requires a periodic quotient mesh")
+            if batch_index is not None and not bool(torch.all(counts == 32**3)):
+                raise ValueError("H1 requires complete 32^3 graphs")
+            hidden = hidden + self.helmholtz_input(inputs,coords)
         if self.use_absolute_coordinate_embedding:
             model_coords = coords
             if self.coordinate_normalization == "centered_bbox":
