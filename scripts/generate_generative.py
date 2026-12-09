@@ -208,7 +208,7 @@ def run_generative_generation(
 
     grid_shape = source_summary.get("grid_shape_2d")
     nodes_per_sample = source_summary.get("nodes_per_slice")
-    initial_state_distribution = diagnostic_source_distribution or _initial_state_distribution(sampling["method"])
+    initial_state_distribution = diagnostic_source_distribution or generation["initial_state_distribution"]
     summary = {
         "run_name": generation_name,
         "benchmark_run_name": f"{run_dir.name}__{generation_name}",
@@ -335,7 +335,7 @@ def _generate_test_population(
         solver=sampling["solver"],
         final_denoise=sampling["final_denoise"],
     )
-    initial_state_distribution = _initial_state_distribution(sampling["method"])
+    initial_state_distribution = getattr(task, "initial_state_distribution", None) or _initial_state_distribution(sampling["method"])
     artifact = {
         "generated_ids": tuple(generated_ids),
         "reference_ids": tuple(reference_ids),
@@ -372,6 +372,8 @@ def _generate_test_population(
         "num_generated_samples": len(generated_ids),
         "num_reference_samples": len(reference_ids),
     }
+    if getattr(task, "initial_state_distribution", None) is not None:
+        artifact["initial_state_distribution"] = initial_state_distribution
     if sampling["method"] == "flow_sde":
         for metadata in (artifact, generation):
             metadata["sampling_kappa"] = sampling["kappa"]
