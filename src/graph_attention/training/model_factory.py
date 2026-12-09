@@ -312,4 +312,12 @@ def _instantiate_matched_dit(
             metadata["geometry_parameter_seed"] = None
         metadata["modernization_parameter_seed"] = seed + 2
         metadata["policy"] = "matched_legacy_dinat_then_modernization"
+    helmholtz_scale = model_cfg.get("helmholtz_momentum_scale", None)
+    if helmholtz_scale is not None:
+        dinat_dit.configure_helmholtz_input(tuple(helmholtz_scale))
+        metadata["helmholtz_input"] = {
+            "added_channels": 6, "momentum_scale": list(helmholtz_scale),
+            "initialization": "zero_new_projection_preserve_A7",
+            "source": "instantaneous_noisy_state",
+        }
     return dinat_dit, metadata
