@@ -26,63 +26,7 @@ ENERGY_NAMES = ("centered_total", "solenoidal", "dilatational",
                 "nonzero_derivative_null", "zero_mode")
 
 
-class RealHelmholtz:
-    """Orthogonal, real-compatible periodic Fourier projection.
-
-    On an even grid the collocated real spectral derivative sets the Nyquist
-    symbol to zero on each axis. Eight modes then have all derivative symbols
-    zero (including k=0). Keep these modes unchanged, reporting the seven
-    nonzero null modes separately rather than silently assigning them to a
-    longitudinal or transverse branch. The historical M47 diagnostic uses a
-    different Nyquist convention and is retained for comparison only.
-    """
-
-    def __init__(self, order, device, dtype=torch.float32, n=N):
-        if n < 4 or n % 2:
-            raise ValueError("expected an even cubic grid")
-        self.n = n
-        self.order = torch.as_tensor(order, dtype=torch.long, device=device)
-        self.inverse_order = self.order.argsort()
-        if self.order.shape != (n**3,) or not torch.equal(
-            self.order.sort().values, torch.arange(n**3, device=device)
-        ):
-            raise ValueError("invalid native-to-Cartesian permutation")
-        k = torch.fft.fftfreq(n, d=1/n, device=device, dtype=dtype)
-        k[n//2] = 0
-        wave = torch.stack(torch.meshgrid(k,k,k,indexing="ij"),dim=-1)
-        radius = torch.linalg.vector_norm(wave,dim=-1)
-        self.active = radius > 0
-        self.unit = wave / radius.clamp_min(1)[...,None]
-
-    def decompose(self, momentum):
-        if momentum.ndim != 3 or momentum.shape[1:] != (self.n**3,3):
-            raise ValueError("expected [batch,n^3,3] momentum")
-        v = momentum.index_select(1,self.order).reshape(-1,self.n,self.n,self.n,3)
-        f = torch.fft.fftn(v,dim=(1,2,3),norm="forward")
-        d = (f*self.unit).sum(dim=-1,keepdim=True)*self.unit
-        s = (f-d)*self.active[...,None]
-        null = f*(~self.active)[...,None]
-        return s,d,null
-
-    @staticmethod
-    def energy(modes):
-        s,d,null = modes
-        def halfnorm(f):
-            return .5*f.abs().square().sum(dim=(1,2,3,4))
-        es,ed,en = halfnorm(s),halfnorm(d),halfnorm(null)
-        e0 = .5*null[:,0,0,0,:].abs().square().sum(dim=-1)
-        en = (en-e0).clamp_min(0)
-        return torch.stack((es+ed+en,es,ed,en,e0),dim=-1)
-
-    def recolor(self, momentum, a_s, a_d):
-        s,d,null = self.decompose(momentum)
-        f = a_s*s+a_d*d+null
-        v = torch.fft.ifftn(f,dim=(1,2,3),norm="forward")
-        limit = 1e-5*max(float(v.real.abs().max()),1.)
-        if float(v.imag.abs().max()) > limit:
-            raise ValueError("Fourier recoloring violated real-valued conjugacy")
-        v = v.real.reshape(-1,self.n**3,3).index_select(1,self.inverse_order)
-        return v, self.energy((s,d,null))
+from graph_attention.geometry.periodic_helmholtz import RealHelmholtz
 
 
 def amplitudes(fraction):
@@ -245,7 +189,7 @@ def fit(args):
     print(f"Profile={out}, fraction={fd:.8g}, a_s={a_s:.8g}, a_d={a_d:.8g}",flush=True)
 
 
-def evaluate(run,epoch,cfg,manifest,dataset,lookup,mesh,dest,control,profile):
+def evaluate(run,epoch,cfg,manifest,dataset,lookup,mesh,dest,control,profile,variant='p3'):
     from hydra.utils import instantiate
     from omegaconf import OmegaConf
     from graph_attention.data.case_definition import load_case_definition
@@ -286,7 +230,7 @@ def evaluate(run,epoch,cfg,manifest,dataset,lookup,mesh,dest,control,profile):
     gen=lift_periodic_endpoints(artifact["generated_nondimensional"].reshape(-1,NODES,5),reduction).numpy()
     ref_metrics,rn=population(ref,ids,grid,CHANNELS,u_ref)
     gen_metrics,gn=population(gen,keys,grid,CHANNELS,u_ref)
-    write(dest/"physical_metrics.json",dict(protocol=PROTOCOL,epoch=epoch,
+    write(dest/"physical_metrics.json",dict(protocol=PROTOCOL,variant=variant,epoch=epoch,
         source_checkpoint=f"epoch_{epoch:04d}.pt",reference_split="validation",
         comparison_mode="unpaired_population",control_generation=str(control),
         target_dilatational_fraction=profile["target_dilatational_fraction"],
@@ -317,6 +261,12 @@ def generate(args):
     a_s,a_d=amplitudes(profile["target_dilatational_fraction"])
     if not np.allclose([a_s,a_d],[profile["a_s"],profile["a_d"]],rtol=1e-12,atol=0):
         raise ValueError("profile amplitude mismatch")
+    variant=args.variant
+    if variant=="p1":
+        a_s=1.
+    elif variant=="p2":
+        a_d=1.
+    expected_active_fraction=a_d**2/(2*a_s**2+a_d**2)
     ckpt=f"epoch_{epoch:04d}.pt"
     checkpoint=torch.load(run/ckpt,map_location="cpu",weights_only=True)
     validate_checkpoint(checkpoint,cfg,epoch)
@@ -332,7 +282,8 @@ def generate(args):
         raise ValueError("missing matched original Gaussian generation")
     if not (control/"physical_metrics.json").is_file() or not (control/"generated_validation.pt").is_file():
         raise FileNotFoundError("missing baseline physical metrics or generated fields")
-    name=f"dinat_prior_repartition_epoch_{epoch:04d}_heun50_seed5678"
+    prefix="dinat_prior_repartition" if variant=="p3" else f"dinat_prior_{variant}"
+    name=f"{prefix}_epoch_{epoch:04d}_heun50_seed5678"
     dest=run/"generations"/name
     if dest.exists():
         raise FileExistsError(dest)
@@ -387,7 +338,7 @@ def generate(args):
         sampling=dict(steps=STEPS,method="flow_ode",solver="heun",sampling_eps=0.,
                       final_denoise=False,seed=SEED)))
     run_generative_generation(generation_cfg,diagnostic_sampler=diagnostic,
-                             diagnostic_source_distribution=PROTOCOL)
+                             diagnostic_source_distribution=PROTOCOL if variant=="p3" else PROTOCOL+"_"+variant)
     if cursor!=len(ids):
         raise ValueError("incomplete population")
     arrays={k:np.concatenate(v,axis=0) for k,v in store.items()}
@@ -406,13 +357,16 @@ def generate(args):
     with (dest/"prior_trajectory.npz.tmp").open("xb") as f:
         np.savez_compressed(f,**arrays)
     (dest/"prior_trajectory.npz.tmp").replace(dest/"prior_trajectory.npz")
-    write(dest/"prior_trajectory.json",dict(protocol=PROTOCOL,arm=arm,epoch=epoch,
+    write(dest/"prior_trajectory.json",dict(protocol=PROTOCOL,variant=variant,arm=arm,epoch=epoch,
         source_checkpoint=ckpt,checkpoint_provenance=checkpoint_provenance,provenance=provenance,
         control_generation=str(control),profile=str(args.profile.resolve()),profile_sha256=digest(args.profile),
         sample_ids=list(ids),generated_keys=list(keys),times=[i/STEPS for i in range(STEPS+1)],
         channels=list(CHANNELS),scaler_mean=mean.cpu().tolist(),scaler_scale=scale.cpu().tolist(),
         sampling_steps=STEPS,sampling_seed=SEED,sampling_solver="heun",batch_size=BATCH,
-        target_dilatational_fraction=profile["target_dilatational_fraction"],a_s=a_s,a_d=a_d,
+        target_dilatational_fraction=profile["target_dilatational_fraction"],
+        expected_active_dilatational_fraction=expected_active_fraction,
+        expected_active_energy_ratio=(2*a_s**2+a_d**2)/3,
+        a_s=a_s,a_d=a_d,
         observed_iid_fraction=float(e0[:,2].mean()/(e0[:,1]+e0[:,2]).mean()),
         observed_repartition_fraction=float(e1[:,2].mean()/(e1[:,1]+e1[:,2]).mean()),
         observed_centered_total_energy_ratio=float(e1[:,0].mean()/e0[:,0].mean()),
@@ -421,7 +375,7 @@ def generate(args):
         momentum_units="squared nondimensional conservative momentum, not physical kinetic energy",
         prior_policy="fixed linear recoloring of Gaussian source; derivative-null modes unchanged",
         statistics=stats,arrays="prior_trajectory.npz"))
-    evaluate(run,epoch,cfg,manifest,dataset,lookup,mesh,dest,control,profile)
+    evaluate(run,epoch,cfg,manifest,dataset,lookup,mesh,dest,control,profile,variant)
     print(f"Prior diagnostic complete: {dest}",flush=True)
 
 
@@ -435,6 +389,7 @@ def main():
         p.add_argument("--profile",type=Path,required=True)
         if command=="generate":
             p.add_argument("--epoch",type=int,required=True)
+            p.add_argument("--variant",choices=("p1","p2","p3"),default="p3")
     args=parser.parse_args()
     if args.command=="self-test":
         self_test()
