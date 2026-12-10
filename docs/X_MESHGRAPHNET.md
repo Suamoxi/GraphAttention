@@ -130,3 +130,43 @@ For a compact analysis archive (all metrics, no large generated tensors):
 
 Keep full generated tensors and checkpoints on scratch for follow-up analyses.
 The separate scalability campaign is not automatically submitted.
+
+
+## Extend the matched campaign to 500 epochs
+
+The 500-epoch launcher splits training into two 250-epoch allocations per
+backbone, using strict resume (including optimizer and RNG restoration).
+Both training allocations keep checkpoint frequency 25. Every 50th milestone
+is evaluated using the existing M49 validation protocol, in two dependent
+five-milestone evaluation jobs after training. Each allocation requests one
+GPU, with the Grace 12-hour wall-time cap. At most two campaign jobs run at
+once, one per backbone.
+
+Check for active jobs before updating the worktree:
+
+    squeue -u "$USER" | grep -E 'JOBID|xmgn'
+
+After all active X-MGN/MGN jobs have ended, update the worktree:
+
+    cd /scratch/coop/theret/GraphAttention_xmgn
+    git pull --ff-only origin x-meshgraphnet
+
+If the earlier 250e campaign was never submitted, run:
+
+    bash scripts/submit_xmgn_500e.sh
+
+If both original 250e training runs and their queued jobs have ended, run:
+
+    bash scripts/submit_xmgn_500e.sh --extend-250
+
+The extension reuses the original _250e_v1 run directories and resumes to
+500 cumulative epochs. Existing completed early evaluation sets are reused.
+Incomplete or failed 250e training must first be recovered separately.
+A fresh 500e campaign uses _500e_v1 directories. The one-epoch pilot is not
+reused. Campaign job manifests are under XMGN_ROOT/campaigns. No changes to
+the training architecture, split, learning rate, or sampler are made.
+Do not update the worktree while its jobs are pending or running.
+
+Collect compact results:
+
+    XMGN_INCLUDE_FIELDS=0 bash scripts/collect_xmgn_analysis.sh

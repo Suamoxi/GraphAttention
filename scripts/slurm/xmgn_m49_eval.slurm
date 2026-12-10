@@ -21,7 +21,12 @@ flock -n 9 || { echo "Evaluation already running" >&2; exit 2; }
 echo "RUN_DIR=$RUN_DIR batch=$BATCH"
 nvidia-smi
 "${RUN[@]}" -m pytest -q tests/unit/test_m49_evaluation_checkpoint.py
-for epoch in 50 100 150 200 250; do
+read -r -a EPOCH_LIST <<< "${XMGN_EVAL_EPOCHS:-50 100 150 200 250}"
+((${#EPOCH_LIST[@]} > 0)) || { echo "Empty evaluation epoch list" >&2; exit 2; }
+for epoch in "${EPOCH_LIST[@]}"; do
+    [[ "$epoch" =~ ^[1-9][0-9]{0,3}$ ]] && ((epoch <= 1000 && epoch % 25 == 0)) || {
+        echo "Invalid evaluation milestone: $epoch" >&2; exit 2;
+    }
     tag=$(printf '%04d' "$epoch")
     ckpt="$RUN_DIR/epoch_${tag}.pt"
     test -s "$ckpt" || { echo "Missing milestone $ckpt" >&2; exit 2; }
