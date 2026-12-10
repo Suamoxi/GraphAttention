@@ -57,9 +57,9 @@ printf 'sha=%s\n' "$DINAT_PRIOR_STUDY_SHA" > "$OUT"
 submit() {
     local label=$1 job
     shift
-    job=$(sbatch --parsable "$@")
+    job=$(sbatch --parsable "$@") || { echo "Submission failed: $label" >&2; return 2; }
     job=${job%%;*}
-    [[ "$job" =~ ^[0-9]+$ ]]
+    [[ "$job" =~ ^[0-9]+$ ]] || { echo "Invalid job ID for $label: $job" >&2; return 2; }
     printf '%s=%s\n' "$label" "$job" >> "$OUT"
     printf '%s: %s\n' "$label" "$job" >&2
     printf '%s\n' "$job"
@@ -71,7 +71,7 @@ AUDIT=$(submit audit --gres=gpu:1 --dependency=afterany:"$FACTORIAL" \
 SWEEP=$(submit sweep --gres=gpu:1 --dependency=afterany:"$AUDIT" \
     --job-name=dinat_modern_h1_sweep --array=0-19%2 "$LAUNCHER" h1_sweep)
 FIT=$(submit global_fit --gres=gpu:0 --dependency=afterany:"$SWEEP" \
-    --job-name=dinat_modern_h1_global_fit --time=01:00:00 --array=0-0%1 "$LAUNCHER" h1_global_fit)
+    --job-name=dinat_modern_h1_global_fit --time=01:00:00 --array=0 "$LAUNCHER" h1_global_fit)
 G1=$(submit global_terminal --gres=gpu:0 --dependency=afterok:"$FIT" \
     --job-name=dinat_modern_h1_g1 --time=01:00:00 --array=0-3%2 "$LAUNCHER" h1_g1)
 G2=$(submit global_drift --gres=gpu:1 --dependency="afterok:$FIT,afterany:$G1" \
