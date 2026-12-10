@@ -22,6 +22,17 @@ from scripts.dinat_modern_fm_time_audit import (
 PROTOCOL = "dinat_modern_prior_repartition_v1"
 N = 32
 NODES = N**3
+H1_EPOCHS = (350,400,450,500)
+# Complete the 3x3 fixed amplitude grid. The four corners already correspond
+# to P0-P3. Solenoidal midpoint is arithmetic; longitudinal midpoint is
+# geometric because the low and high amplitudes differ by a factor of ~41.
+SWEEP_VARIANTS = {
+    "sweep_slow_dmid": ("low","mid"),
+    "sweep_smid_dlow": ("mid","low"),
+    "sweep_smid_dmid": ("mid","mid"),
+    "sweep_smid_dhigh": ("mid","high"),
+    "sweep_shigh_dmid": ("high","mid"),
+}
 ENERGY_NAMES = ("centered_total", "solenoidal", "dilatational",
                 "nonzero_derivative_null", "zero_mode")
 
@@ -35,6 +46,19 @@ def amplitudes(fraction):
     if not np.isfinite(fraction) or not 0 < fraction < 1:
         raise ValueError("need a strictly positive, nondegenerate target fraction")
     return float(np.sqrt(1.5*(1-fraction))),float(np.sqrt(3*fraction))
+
+
+def selected_amplitudes(variant, fitted_s, fitted_d):
+    if variant=="p1":
+        return 1.,fitted_d
+    if variant=="p2":
+        return fitted_s,1.
+    if variant in ("p3","g2"):
+        return fitted_s,fitted_d
+    s,d=SWEEP_VARIANTS[variant]
+    sol={"low":1.,"mid":.5*(1.+fitted_s),"high":fitted_s}
+    dil={"low":fitted_d,"mid":float(np.sqrt(fitted_d)),"high":1.}
+    return sol[s],dil[d]
 
 
 def recolor_source(source, scale, projector, a_s, a_d):
@@ -82,6 +106,12 @@ def self_test():
     # Fixed factors preserve the EXPECTED energy, not each realization.
     assert abs((2/3)*a_s**2+(1/3)*a_d**2-1)<1e-12
     assert abs(a_d**2/(2*a_s**2+a_d**2)-f)<1e-12
+    assert selected_amplitudes("p1",a_s,a_d)==(1.,a_d)
+    assert selected_amplitudes("p2",a_s,a_d)==(a_s,1.)
+    assert selected_amplitudes("p3",a_s,a_d)==selected_amplitudes("g2",a_s,a_d)
+    mid=selected_amplitudes("sweep_smid_dmid",a_s,a_d)
+    assert 1.<mid[0]<a_s and a_d<mid[1]<1.
+    assert len({selected_amplitudes(v,a_s,a_d) for v in SWEEP_VARIANTS})==5
     print("Real Helmholtz, Parseval, Nyquist, affine scaling and prior tests passed",flush=True)
 
 
@@ -189,7 +219,8 @@ def fit(args):
     print(f"Profile={out}, fraction={fd:.8g}, a_s={a_s:.8g}, a_d={a_d:.8g}",flush=True)
 
 
-def evaluate(run,epoch,cfg,manifest,dataset,lookup,mesh,dest,control,profile,variant='p3'):
+def evaluate(run,epoch,cfg,manifest,dataset,lookup,mesh,dest,control,profile,variant='p3',*,
+             artifact=None,metadata=None):
     from hydra.utils import instantiate
     from omegaconf import OmegaConf
     from graph_attention.data.case_definition import load_case_definition
@@ -199,7 +230,8 @@ def evaluate(run,epoch,cfg,manifest,dataset,lookup,mesh,dest,control,profile,var
     from scripts.evaluate_m49_generation import population,write
     from scripts.m47_generation_metrics import population_wasserstein,relative_spectrum_l1
 
-    artifact=torch.load(dest/"generated_validation.pt",map_location="cpu",weights_only=True)
+    if artifact is None:
+        artifact=torch.load(dest/"generated_validation.pt",map_location="cpu",weights_only=True)
     original=torch.load(control/"generated_validation.pt",map_location="cpu",weights_only=True)
     ids=tuple(manifest["validation_ids"])
     keys=tuple(f"gen_{i:06d}" for i in range(len(ids)))
@@ -239,7 +271,8 @@ def evaluate(run,epoch,cfg,manifest,dataset,lookup,mesh,dest,control,profile,var
         provenance=collect_runtime_provenance(),reference=ref_metrics,generated=gen_metrics,
         one_point_wasserstein=population_wasserstein(rn,gn) if rn and gn else None,
         relative_spectrum_l1=relative_spectrum_l1(ref_metrics["velocity_energy_spectrum"],
-                                                gen_metrics["velocity_energy_spectrum"])))
+                                                gen_metrics["velocity_energy_spectrum"]),
+        **(metadata or {})))
 
 
 def generate(args):
@@ -252,9 +285,10 @@ def generate(args):
     arm=run.name.split("_")[2]
     epoch=args.epoch
     if arm=="h1":
-        if args.variant!="p3" or epoch not in (350,400,450,500):
-            raise ValueError("H1 initial study requires P3 at epoch 350/400/450/500")
-    elif arm not in ("a2","a7") or epoch not in (400,450,475):
+        if epoch not in H1_EPOCHS:
+            raise ValueError("H1 requires epoch 350/400/450/500")
+    elif (arm not in ("a2","a7") or epoch not in (400,450,475)
+          or args.variant not in ("p1","p2","p3")):
         raise ValueError("expected A2/A7 at epoch 400/450/475, or H1+P3 at 350/400/450/500")
     cfg,manifest,dataset,task,scaler,lookup,mesh,order,fingerprint,provenance=context(run)
     if arm=="h1":
@@ -273,10 +307,27 @@ def generate(args):
     if not np.allclose([a_s,a_d],[profile["a_s"],profile["a_d"]],rtol=1e-12,atol=0):
         raise ValueError("profile amplitude mismatch")
     variant=args.variant
-    if variant=="p1":
-        a_s=1.
-    elif variant=="p2":
-        a_d=1.
+    a_s,a_d=selected_amplitudes(variant,a_s,a_d)
+    global_profile=None
+    global_metadata={}
+    if variant=="g2":
+        from scripts.dinat_modern_global_momentum import read_profile,draw_targets,LinearMeanDrift
+        if args.global_profile is None:
+            raise ValueError("G2 requires a training-only global mean profile")
+        global_profile=read_profile(args.global_profile,fingerprint)
+        p3=run/"generations"/f"dinat_prior_repartition_epoch_{epoch:04d}_heun50_seed5678"
+        p3_meta=json.loads((p3/"prior_trajectory.json").read_text())
+        if (p3_meta.get("arm")!="h1" or p3_meta.get("variant")!="p3"
+            or p3_meta.get("epoch")!=epoch or p3_meta.get("profile_sha256")!=digest(args.profile)
+            or p3_meta.get("sampling_seed")!=SEED or p3_meta.get("sampling_steps")!=STEPS
+            or p3_meta.get("sample_ids")!=list(manifest["validation_ids"])):
+            raise ValueError("G2 requires the matched H1 P3 control")
+        global_metadata=dict(global_mode_policy="linear_empirical_mean_path",
+            global_profile_sha256=digest(args.global_profile),
+            global_profile=str(args.global_profile.resolve()),
+            comparison_control_generation=str(p3))
+    elif args.global_profile is not None:
+        raise ValueError("global profile is used only by G2")
     expected_active_fraction=a_d**2/(2*a_s**2+a_d**2)
     ckpt=f"epoch_{epoch:04d}.pt"
     checkpoint=torch.load(run/ckpt,map_location="cpu",weights_only=True)
@@ -335,6 +386,15 @@ def generate(args):
         original_stats,_=state_stats(original.reshape(b,NODES,5),mean,scale,legacy)
         append_terminal(store,"iid",original_stats)
         rows=[]
+        sample_model=model
+        if global_profile is not None:
+            target,target_indices=draw_targets(global_profile,keys[cursor:end],SEED,
+                                               device=source.device,dtype=source.dtype)
+            sample_model=LinearMeanDrift(model,source,target,mean,scale).eval()
+            start=sample_model.start_mean_z*scale[1:4]+mean[1:4]
+            append_terminal(store,"global",dict(target_mean_momentum=target,
+                source_mean_momentum=start,
+                train_target_index=torch.as_tensor(target_indices,device=source.device)))
         def observe(step,state):
             if step!=len(rows):
                 raise ValueError("nonsequential accepted step")
@@ -342,8 +402,11 @@ def generate(args):
             row,_=state_stats(z,mean,scale,legacy)
             row["momentum_energy_real_helmholtz"]=projector.energy(
                 projector.decompose(z[...,1:4]*scale[1:4]))
+            if global_profile is not None:
+                t=step/STEPS
+                row["global_mean_momentum_error"]=row["mean_q_star"][:,1:4]-((1-t)*start+t*target)
             rows.append(row)
-        output=task.sample_standardized(model,batch,initial_source=source,step_observer=observe,**kwargs)
+        output=task.sample_standardized(sample_model,batch,initial_source=source,step_observer=observe,**kwargs)
         append_times(store,"rollout",rows)
         cursor=end
         print(f"{arm} epoch={epoch} generated {cursor}/{len(ids)}",flush=True)
@@ -366,6 +429,11 @@ def generate(args):
     np.testing.assert_allclose(e1[:,1],e0[:,1]*a_s**2,rtol=2e-5,atol=1e-7)
     np.testing.assert_allclose(e1[:,2],e0[:,2]*a_d**2,rtol=2e-5,atol=1e-8)
     np.testing.assert_allclose(e1[:,3:],e0[:,3:],rtol=2e-4,atol=1e-8)
+    if global_profile is not None:
+        max_error=float(np.abs(arrays["rollout__global_mean_momentum_error"]).max())
+        if max_error>2e-6:
+            raise ValueError(f"G2 mean path error exceeds tolerance: {max_error}")
+        global_metadata["max_abs_global_mean_path_error"]=max_error
     # Explicitly record the realized ratio, which need not equal expectation
     # exactly in a finite population of Gaussian draws.
     stats={key:dict(shape=list(a.shape),mean=a.mean(0,dtype=np.float64).tolist(),
@@ -390,8 +458,10 @@ def generate(args):
         legacy_momentum_fft_components=list(COMPONENTS),legacy_momentum_fft_bands=list(BANDS),
         momentum_units="squared nondimensional conservative momentum, not physical kinetic energy",
         prior_policy="fixed linear recoloring of Gaussian source; derivative-null modes unchanged",
-        statistics=stats,arrays="prior_trajectory.npz"))
-    evaluate(run,epoch,cfg,manifest,dataset,lookup,mesh,dest,control,profile,variant)
+        statistics=stats,arrays="prior_trajectory.npz",**global_metadata))
+    evaluate(run,epoch,cfg,manifest,dataset,lookup,mesh,dest,control,profile,variant,
+        metadata=dict(a_s=a_s,a_d=a_d,expected_active_dilatational_fraction=expected_active_fraction,
+                      **global_metadata))
     print(f"Prior diagnostic complete: {dest}",flush=True)
 
 
@@ -405,7 +475,8 @@ def main():
         p.add_argument("--profile",type=Path,required=True)
         if command=="generate":
             p.add_argument("--epoch",type=int,required=True)
-            p.add_argument("--variant",choices=("p1","p2","p3"),default="p3")
+            p.add_argument("--variant",choices=("p1","p2","p3",*SWEEP_VARIANTS,"g2"),default="p3")
+            p.add_argument("--global-profile",type=Path)
     args=parser.parse_args()
     if args.command=="self-test":
         self_test()
