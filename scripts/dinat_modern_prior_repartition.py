@@ -251,9 +251,20 @@ def generate(args):
     run=args.run_dir.resolve()
     arm=run.name.split("_")[2]
     epoch=args.epoch
-    if arm not in ("a2","a7") or epoch not in (400,450,475):
-        raise ValueError("expected A2/A7 at epoch 400/450/475")
+    if arm=="h1":
+        if args.variant!="p3" or epoch not in (350,400,450,500):
+            raise ValueError("H1 initial study requires P3 at epoch 350/400/450/500")
+    elif arm not in ("a2","a7") or epoch not in (400,450,475):
+        raise ValueError("expected A2/A7 at epoch 400/450/475, or H1+P3 at 350/400/450/500")
     cfg,manifest,dataset,task,scaler,lookup,mesh,order,fingerprint,provenance=context(run)
+    if arm=="h1":
+        if (str(cfg.task._target_)!="graph_attention.tasks.FlowMatchingTask"
+            or cfg.model.get("rope_direction_scheme")!="tetrahedral"
+            or cfg.model.get("helmholtz_momentum_scale") is None
+            or not np.array_equal(
+                np.asarray(cfg.model.helmholtz_momentum_scale,dtype=np.float64),
+                scaler.inputs.scale.reshape(5)[1:4].cpu().numpy().astype(np.float64))):
+            raise ValueError("expected the frozen H1 architecture with original FM source and matched scales")
     profile=json.loads(args.profile.read_text())
     if (profile["protocol"]!=PROTOCOL or profile["fit_split"]!="train"
         or profile["fingerprint"]!=fingerprint or profile["count"]!=800):
@@ -271,6 +282,10 @@ def generate(args):
     checkpoint=torch.load(run/ckpt,map_location="cpu",weights_only=True)
     validate_checkpoint(checkpoint,cfg,epoch)
     checkpoint_provenance=checkpoint.get("runtime_provenance")
+    if arm=="h1":
+        weight=checkpoint["model_state_dict"].get("helmholtz_input.projection.weight")
+        if weight is None or tuple(weight.shape)!=(128,6) or not torch.isfinite(weight).all():
+            raise ValueError("expected the trained H1 input projection")
     del checkpoint
     control=run/"generations"/f"m49_validation_epoch_{epoch:04d}_heun50_seed5678"
     old=json.loads((control/"summary.json").read_text())
@@ -278,7 +293,8 @@ def generate(args):
         or old["source_run_name"]!=run.name or old["sampling_seed"]!=SEED
         or old["sampling_steps"]!=STEPS or old["sampling_solver"]!="heun"
         or old["sampling_method"]!="flow_ode" or old["reference_population"]!="validation"
-        or old["generation_batch_size"]!=BATCH):
+        or old["generation_batch_size"]!=BATCH
+        or old["initial_state_distribution"]!="standard_normal_at_t0"):
         raise ValueError("missing matched original Gaussian generation")
     if not (control/"physical_metrics.json").is_file() or not (control/"generated_validation.pt").is_file():
         raise FileNotFoundError("missing baseline physical metrics or generated fields")
