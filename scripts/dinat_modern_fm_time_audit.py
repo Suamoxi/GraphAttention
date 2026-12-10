@@ -70,6 +70,20 @@ class MomentumFFT:
                            (long.conj()*long_g).real)
 
 
+# The H1 audit also uses the exact real-compatible projector shared by H1
+# inputs and P1-P3. Preserve the historical bands separately.
+REAL_COMPONENTS = ("centered_total","solenoidal","dilatational",
+                   "nonzero_derivative_null","zero_mode")
+
+def real_momentum_rate(modes,drift_modes):
+    production=[(x.conj()*v).real.sum(dim=(1,2,3,4))
+                for x,v in zip(modes,drift_modes,strict=True)]
+    sol,dil,null=production
+    zero=(modes[2][:,0,0,0,:].conj()*drift_modes[2][:,0,0,0,:]).real.sum(-1)
+    null=null-zero
+    return torch.stack((sol+dil+null,sol,dil,null,zero),dim=-1)
+
+
 def centered(x):
     return x - x.mean(dim=1,keepdim=True)
 
@@ -151,6 +165,12 @@ def self_test():
     torch.testing.assert_close(r["target_momentum_energy_rate_q_star2"],2*energy)
     r=teacher_stats(z,z,z,mean,scale,fft)
     torch.testing.assert_close(r["drift_mse_z"],torch.zeros_like(r["drift_mse_z"]))
+    from graph_attention.geometry.periodic_helmholtz import RealHelmholtz
+    real=RealHelmholtz(torch.arange(n**3),"cpu",n=n,dtype=torch.float64)
+    modes=real.decompose(u)
+    e=real.energy(modes)
+    torch.testing.assert_close(e[0,:3],torch.tensor([3.25,2.25,1.],dtype=u.dtype))
+    torch.testing.assert_close(real_momentum_rate(modes,real.decompose(2*u)),4*e)
     print("FM time audit analytic tests passed",flush=True)
 
 
@@ -192,7 +212,11 @@ def run_audit(args):
 
     run=args.run_dir.resolve()
     arm=run.name.split("_")[2]
-    if arm not in ("a0","a2","a7") or args.epoch not in (400,450,475):
+    h1=arm=="h1"
+    if h1:
+        if args.epoch not in (350,400,450,500):
+            raise ValueError("H1 requires epoch 350/400/450/500")
+    elif arm not in ("a0","a2","a7") or args.epoch not in (400,450,475):
         raise ValueError("expected A0/A2/A7 at epoch 400/450/475")
     dest=run/"generations"/f"m49_validation_epoch_{args.epoch:04d}_heun50_seed5678"
     out=dest/"fm_time_audit.json"
@@ -206,6 +230,10 @@ def run_audit(args):
     if provenance["git"]["branch"]!="dinat-modernization" or provenance["git"]["dirty"] is not False:
         raise ValueError("expected clean modernization branch")
     cfg=OmegaConf.load(run/"resolved_config.yaml")
+    if h1 and (str(cfg.task._target_)!="graph_attention.tasks.FlowMatchingTask"
+               or cfg.model.get("helmholtz_momentum_scale") is None
+               or cfg.model.get("rope_direction_scheme")!="tetrahedral"):
+        raise ValueError("expected H1 with the original Gaussian FM task")
     manifest=json.loads((run/"dataset_split_manifest.json").read_text())
     ids=_manifest_reference_ids(manifest,"validation")
     if len(ids)!=180 or len(manifest["train_ids"])!=800 or cfg.data.periodic_endpoint_policy!="periodic_quotient":
@@ -220,6 +248,8 @@ def run_audit(args):
         or summary["generation_batch_size"]!=BATCH or summary["generated_reference_pairing"]
         or old_metrics["epoch"]!=args.epoch or old_metrics["source_checkpoint"]!=ckpt_name):
         raise ValueError("existing generation protocol differs")
+    if h1 and summary.get("initial_state_distribution")!="standard_normal_at_t0":
+        raise ValueError("H1 audit must reproduce the original Gaussian source")
     artifact=torch.load(dest/"generated_validation.pt",map_location="cpu",weights_only=True)
     keys=tuple(f"gen_{i:06d}" for i in range(len(ids)))
     if (tuple(artifact["reference_ids"])!=ids or tuple(artifact["generated_ids"])!=keys
@@ -252,7 +282,11 @@ def run_audit(args):
     grid=infer_cartesian_grid_3d(mesh.coords.cpu().numpy(),periodic_endpoint_mode="none")
     if grid.shape!=(32,32,32) or not np.allclose(grid.spacing,grid.spacing[0],rtol=1e-6,atol=0):
         raise ValueError("expected the unique cubic periodic HIT mesh")
-    fft=MomentumFFT(np.argsort(grid.linear_indices),device)
+    order=np.argsort(grid.linear_indices)
+    fft=MomentumFFT(order,device)
+    if h1:
+        from graph_attention.geometry.periodic_helmholtz import RealHelmholtz
+        real=RealHelmholtz(order,device)
     u_ref=float(load_case_definition(cfg.data.case_file).reference_scales["U_ref"].value)
     probe=scaler.transform(next(iter(loader)))
     model,_=instantiate_controlled_model(cfg.model,task.make_model_probe(task.make_validation_problem(probe)),
@@ -260,6 +294,10 @@ def run_audit(args):
     model=model.to(device=device,dtype=torch.float32)
     checkpoint=torch.load(run/ckpt_name,map_location="cpu",weights_only=True)
     validate_checkpoint(checkpoint,cfg,args.epoch)
+    if h1:
+        weight=checkpoint["model_state_dict"].get("helmholtz_input.projection.weight")
+        if weight is None or tuple(weight.shape)!=(128,6) or not torch.isfinite(weight).all():
+            raise ValueError("expected the trained H1 feature projection")
     model.load_state_dict(checkpoint["model_state_dict"],strict=True)
     checkpoint_provenance=checkpoint.get("runtime_provenance")
     del checkpoint
@@ -289,7 +327,11 @@ def run_audit(args):
             def observe(step,state):
                 if step!=len(rows):
                     raise ValueError("nonsequential accepted step")
-                row,_=state_stats(state.reshape(b,32768,5),mean,scale,fft)
+                z=state.reshape(b,32768,5)
+                row,_=state_stats(z,mean,scale,fft)
+                if h1:
+                    row["momentum_energy_real_helmholtz"]=real.energy(
+                        real.decompose(z[...,1:4]*scale[1:4]))
                 rows.append(row)
             end_state=task.sample_standardized(
                 model,scaled,steps=STEPS,method="flow_ode",solver="heun",
@@ -303,14 +345,30 @@ def run_audit(args):
             append_terminal(store,"parity",dict(rms_z=diff.square().mean(dim=(1,2)).sqrt(),
                                                 max_abs_z=diff.abs().amax(dim=(1,2))))
             append_terminal(store,"generated_terminal",terminal_stats(end_state,mean,scale,fft,u_ref))
+            if h1:
+                append_terminal(store,"saved_generated_terminal",terminal_stats(old,mean,scale,fft,u_ref))
+                append_terminal(store,"parity",dict(
+                    mean_momentum_error_q_star=(end_state[...,1:4].mean(1)-old[...,1:4].mean(1))*scale[1:4]))
             append_terminal(store,"reference_terminal",terminal_stats(x1,mean,scale,fft,u_ref))
             rows=[]
             for step in range(STEPS+1):
                 times=torch.full((b,),step/STEPS,device=device,dtype=scaled.inputs.dtype)
                 problem=_flow_problem(scaled,times,source,time_embedding_scale=task.time_embedding_scale)
                 pred=_forward_model(model,problem).reshape(b,32768,5)
-                row=teacher_stats(problem.inputs.reshape(b,32768,5),pred,
-                                  problem.targets.reshape(b,32768,5),mean,scale,fft)
+                z=problem.inputs.reshape(b,32768,5)
+                target=problem.targets.reshape(b,32768,5)
+                row=teacher_stats(z,pred,target,mean,scale,fft)
+                if h1:
+                    modes=real.decompose(z[...,1:4]*scale[1:4])
+                    predicted=real.decompose(pred[...,1:4]*scale[1:4])
+                    exact=real.decompose(target[...,1:4]*scale[1:4])
+                    row.update(
+                        momentum_energy_real_helmholtz=real.energy(modes),
+                        predicted_momentum_energy_rate_real_helmholtz=real_momentum_rate(modes,predicted),
+                        target_momentum_energy_rate_real_helmholtz=real_momentum_rate(modes,exact),
+                        momentum_drift_error_energy_real_helmholtz=real.energy(
+                            tuple(p-v for p,v in zip(predicted,exact,strict=True))),
+                        momentum_target_drift_energy_real_helmholtz=real.energy(exact))
                 rows.append(row)
             append_times(store,"teacher",rows)
             cursor=end
@@ -333,13 +391,47 @@ def run_audit(args):
     np.testing.assert_allclose(arrays["teacher__drift_mse_z"],
         arrays["teacher__drift_centered_mse_z"]+arrays["teacher__drift_zero_mode_mse_z"],
         rtol=2e-5,atol=1e-7)
+    # Keep the original strict elementwise gate unchanged. H1 additionally
+    # qualifies a bounded statistical reproduction as a DISTINCT outcome.
+    # This never relabels a strict parity failure as a strict pass.
+    statistical_parity=None
+    statistical_checks=None
+    if h1:
+        np.testing.assert_allclose(arrays["rollout__momentum_energy_real_helmholtz"][:,0],
+                                   arrays["teacher__momentum_energy_real_helmholtz"][:,0],
+                                   rtol=2e-5,atol=1e-8)
+        for prefix in ("rollout","teacher"):
+            e=arrays[prefix+"__momentum_energy_real_helmholtz"]
+            np.testing.assert_allclose(e[...,0],e[...,1:4].sum(-1),rtol=2e-5,atol=1e-8)
+        statistical_checks=dict(
+            rms_z_le_2e_4=bool(np.max(arrays["parity__rms_z"])<=2e-4),
+            max_abs_z_le_2e_3=bool(np.max(arrays["parity__max_abs_z"])<=2e-3),
+            mean_momentum_abs_le_2e_5=bool(np.max(np.abs(arrays["parity__mean_momentum_error_q_star"]))<=2e-5),
+            terminal_tke_rtol_2e_4_atol_1e_3=bool(np.allclose(
+                arrays["generated_terminal__tke_m2_s2"],arrays["saved_generated_terminal__tke_m2_s2"],
+                rtol=2e-4,atol=1e-3)),
+            terminal_velocity_band_energy_rtol_5e_3_atol_1e_3=bool(np.allclose(
+                arrays["generated_terminal__velocity_energy_m2_s2"],
+                arrays["saved_generated_terminal__velocity_energy_m2_s2"],rtol=5e-3,atol=1e-3)),
+            terminal_mean_velocity_rtol_2e_4_atol_5e_4=bool(np.allclose(
+                arrays["generated_terminal__mean_velocity_m_s"],
+                arrays["saved_generated_terminal__mean_velocity_m_s"],rtol=2e-4,atol=5e-4)))
+        statistical_parity=all(statistical_checks.values())
+    accepted=statistical_parity if h1 else parity
     for label, sample_ids in (("reference",ids),("generated",keys)):
         records={r["sample_id"]:r for r in old_metrics[label]["per_sample"]}
         tke=arrays[label+"_terminal__tke_m2_s2"]
         e=arrays[label+"_terminal__velocity_energy_m2_s2"]
         np.testing.assert_allclose(tke,e[:,0,0],rtol=2e-5,atol=1e-4)
         ref=np.asarray([records[sid]["tke_m2_s2"] for sid in sample_ids])
-        if label=="reference" or parity:
+        if label=="reference":
+            np.testing.assert_allclose(tke,ref,rtol=2e-4,atol=1e-3)
+        elif h1:
+            statistical_checks["archived_tke_rtol_2e_4_atol_1e_3"]=bool(
+                np.allclose(tke,ref,rtol=2e-4,atol=1e-3))
+            statistical_parity=all(statistical_checks.values())
+            accepted=statistical_parity
+        elif parity:
             np.testing.assert_allclose(tke,ref,rtol=2e-4,atol=1e-3)
     # Store per-snapshot arrays separately; the existing collector supports npz.
     # Publish summary last. Do not write full fields or alter existing metrics.
@@ -351,7 +443,9 @@ def run_audit(args):
     for key,a in arrays.items():
         stats[key]=dict(shape=list(a.shape),mean=a.mean(axis=0,dtype=np.float64).tolist(),
                         std=a.std(axis=0,ddof=1,dtype=np.float64).tolist())
-    result=dict(protocol="dinat_modern_fm_time_audit_v1",status="complete" if parity else "terminal_parity_failed",
+    status=("complete" if parity and accepted else
+            "complete_statistical_parity_only" if accepted else "terminal_parity_failed")
+    result=dict(protocol="dinat_modern_fm_time_audit_v1",status=status,
                 arm=arm,epoch=args.epoch,source_checkpoint=ckpt_name,run=str(run),
                 source_generation_provenance=summary["runtime_provenance"],
                 source_checkpoint_provenance=checkpoint_provenance,provenance=provenance,
@@ -370,10 +464,16 @@ def run_audit(args):
                 pairing="same Gaussian key for diagnostic interpolation and generation; no reconstruction pairing",
                 terminal_parity_allclose_rtol_1e_4_atol_1e_4=parity,
                 arrays=arrays_path.name,statistics=stats)
+    if h1:
+        result.update(
+            real_helmholtz_energy_columns=list(REAL_COMPONENTS),
+            real_helmholtz_policy="Nyquist symbols zero per axis; report seven derivative-null modes separately; zero mode relative to standardizer mean",
+            terminal_statistical_parity=statistical_parity,
+            terminal_statistical_checks=statistical_checks)
     write(out,result)
-    print(f"Audit={out}; per-sample arrays={arrays_path}; terminal parity={parity}",flush=True)
-    if not parity:
-        raise RuntimeError("terminal parity failed; diagnostic saved but do not pool with original generations")
+    print(f"Audit={out}; per-sample arrays={arrays_path}; strict parity={parity}; statistical parity={statistical_parity}",flush=True)
+    if not accepted:
+        raise RuntimeError("terminal parity qualification failed; diagnostic saved; do not pool with original generations")
 
 
 def main():
