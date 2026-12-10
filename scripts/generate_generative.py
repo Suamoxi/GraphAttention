@@ -30,6 +30,7 @@ from graph_attention.training.data_pipeline import (
 )
 from graph_attention.training.model_factory import instantiate_controlled_model
 from graph_attention.utils.provenance import collect_runtime_provenance
+from graph_attention.utils.precision import enable_strict_fp32, require_strict_fp32
 
 
 @hydra.main(
@@ -64,6 +65,8 @@ def run_generative_generation(
             raise FileNotFoundError(f"source generative {label} does not exist: {path}")
 
     source_cfg = OmegaConf.load(source_config_path)
+    strict_fp32 = bool(source_cfg.get("generative", {}).get("strict_fp32", False))
+    fp32_math = enable_strict_fp32() if strict_fp32 else None
     source_summary = (
         json.loads(source_summary_path.read_text())
         if source_summary_path.is_file()
@@ -144,6 +147,8 @@ def run_generative_generation(
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     if not isinstance(checkpoint, dict) or "model_state_dict" not in checkpoint:
         raise ValueError("generative checkpoint does not contain model_state_dict")
+    if strict_fp32 and checkpoint.get("fp32_math_policy") != fp32_math:
+        raise ValueError("generation checkpoint does not match strict FP32 arithmetic")
     checkpoint_epoch = checkpoint.get("epoch")
     checkpoint_validation = checkpoint.get("validation_loss", checkpoint.get("validation_flow_velocity_mse"))
     model.load_state_dict(checkpoint["model_state_dict"], strict=True)
@@ -198,6 +203,9 @@ def run_generative_generation(
         shutil.rmtree(output_dir)
     output_dir.mkdir(parents=True, exist_ok=False)
     artifact["reference_population"] = reference_split
+    if strict_fp32:
+        artifact["fp32_math_policy"] = require_strict_fp32()
+        generation["fp32_math_policy"] = artifact["fp32_math_policy"]
     artifact_name = f"generated_{reference_split}.pt"
     generation["artifact"] = artifact_name
     generation["reference_ids"] = f"held_out_{reference_split}_sample_ids"
@@ -257,6 +265,8 @@ def run_generative_generation(
         summary["sampling_kappa"] = sampling["kappa"]
         summary["sampling_diffusion_schedule"] = "epsilon=kappa*(1-t)^2"
         summary["sampling_random_stream"] = "sample_keyed_initial_and_independent_brownian"
+    if strict_fp32:
+        summary["fp32_math_policy"] = require_strict_fp32()
     (output_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
     return summary

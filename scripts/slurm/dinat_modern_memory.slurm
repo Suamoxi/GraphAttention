@@ -32,9 +32,16 @@ nvidia-smi
 source "$REPO/scripts/slurm/dinat_modern_container.sh"
 dinat_modern_verify_container_git
 if [[ "$IDX" == 9 ]]; then
+    # Set the arithmetic contract in the very process running pytest.
     singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" \
-        --env "PYTHONDONTWRITEBYTECODE=1" "$IMAGE" "$PYTHON" -m pytest -q -p no:cacheprovider \
-        tests/unit/test_dinat_a9.py
+        --env "PYTHONDONTWRITEBYTECODE=1" "$IMAGE" "$PYTHON" -c '
+from graph_attention.utils.precision import enable_strict_fp32
+import pytest
+print("A9 arithmetic:", enable_strict_fp32(), flush=True)
+raise SystemExit(pytest.main(["-q", "-p", "no:cacheprovider",
+    "tests/unit/test_strict_fp32_policy.py", "tests/unit/test_dinat_a9.py",
+    "tests/unit/test_triton_sparse_backward.py"]))
+'
 fi
 singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" --env OMP_NUM_THREADS=4 \
     "$IMAGE" "$PYTHON" -u -m scripts.dinat_modern_campaign benchmark \

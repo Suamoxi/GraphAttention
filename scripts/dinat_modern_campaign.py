@@ -16,6 +16,7 @@ from omegaconf import OmegaConf
 
 from graph_attention.training.data_pipeline import GraphTaskCollator
 from graph_attention.utils.provenance import collect_runtime_provenance
+from graph_attention.utils.precision import STRICT_FP32, enable_strict_fp32, require_strict_fp32
 from scripts.benchmark_m49_depth import trial, choose_trial
 from scripts.evaluate_m49_generation import write
 from scripts.train_generative import (
@@ -102,6 +103,8 @@ def runtime():
 
 
 def benchmark(args):
+    if args.arm == "a9":
+        enable_strict_fp32()
     source, manifest, scaler, fingerprints = reference(args.reference_run)
     provenance = runtime()
     total = torch.cuda.get_device_properties("cuda").total_memory / 1024**3
@@ -152,6 +155,8 @@ def benchmark(args):
             model_cfg=model, device=torch.device("cuda"), adapter=_task_adapter(task),
         )
         report["trial"] = row
+        if args.arm == "a9":
+            report["fp32_math_policy"] = require_strict_fp32()
         report["status"] = "ok" if choose_trial([row], total) is not None else "unsafe"
         write(args.output, report)
         print(f"Report={args.output} status={report['status']}", flush=True)
@@ -164,6 +169,11 @@ def benchmark(args):
 
 
 def train(args):
+    resume = getattr(args, "resume", False)
+    if args.arm == "a9":
+        enable_strict_fp32()
+    elif resume:
+        raise ValueError("this staged continuation is restricted to A9")
     source, _, _, fingerprints = reference(args.reference_run)
     provenance = runtime()
     model = model_config(source, args.arm)
@@ -181,11 +191,17 @@ def train(args):
             or report["trial"]["activation_checkpointing"]
             or choose_trial([report["trial"]], total) is None):
         raise ValueError("missing or incompatible current-revision full-size qualification")
+    if args.arm == "a9" and (
+            report.get("fp32_math_policy") != STRICT_FP32
+            or any(report.get(k) != v for k, v in STRICT_FP32.items())):
+        raise ValueError("A9 requires the TF32-disabled memory qualification")
     source.model = model
     source.run_name = f"dinat_modern_{args.arm}_periodic_fp32_h128_l10_h4_b8_a2_seed42_blocked50"
     source.generative.output_root = str(args.output_root.resolve())
     source.generative.max_epochs = args.epochs
-    source.generative.resume = False
+    source.generative.resume = resume
+    if args.arm == "a9":
+        source.generative.strict_fp32 = True
     source.generative.strict_resume = True
     source.generative.checkpoint_every = 25
     source.generative.evaluate_test = False
@@ -196,7 +212,20 @@ def train(args):
     source.generative.frozen_standardizers_file = str(
         args.reference_run.resolve() / "standardizers.pt")
     source.generative.frozen_standardizers_sha256 = fingerprints["standardizers.pt"]
+    if resume:
+        run = args.output_root.resolve() / source.run_name
+        checkpoint = torch.load(run / "last.pt", map_location="cpu", weights_only=True)
+        completed = int(checkpoint["epoch"]) + 1
+        if (checkpoint.get("fp32_math_policy") != STRICT_FP32
+                or checkpoint["runtime_provenance"] != provenance
+                or not 0 < completed < args.epochs
+                or len(checkpoint["history"]) != completed
+                or checkpoint["global_step"] != completed * 50):
+            raise ValueError("A9 continuation requires a matching strict-FP32 epoch checkpoint")
+        del checkpoint
     run_generative_training(source)
+    if args.arm == "a9":
+        require_strict_fp32()
 
 
 def main():
@@ -212,6 +241,7 @@ def main():
             p.add_argument("--qualification-report", type=Path, required=True)
             p.add_argument("--output-root", type=Path, required=True)
             p.add_argument("--epochs", type=int, default=25)
+            p.add_argument("--resume", action="store_true", help="Continue the same qualified A9 run")
     args = parser.parse_args()
     if args.command == "benchmark":
         benchmark(args)

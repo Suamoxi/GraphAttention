@@ -50,6 +50,7 @@ from graph_attention.training.data_pipeline import (
 )
 from graph_attention.training.model_factory import instantiate_controlled_model
 from graph_attention.utils.provenance import collect_runtime_provenance
+from graph_attention.utils.precision import enable_strict_fp32, require_strict_fp32
 from graph_attention.geometry.relative import periodic_length_from_mesh_metadata
 from scripts.generative_checkpoint_io import (
     _atomic_torch_save,
@@ -92,6 +93,8 @@ def run_generative_training(cfg: DictConfig, *, m49_resume_migration: bool = Fal
     if "generative" not in cfg:
         raise ValueError("add a generative config, e.g. +generative=hit_slice_diffusion")
     settings = cfg.generative
+    strict_fp32 = bool(settings.get("strict_fp32", False))
+    fp32_math = enable_strict_fp32() if strict_fp32 else None
     seed = _positive_int(cfg.seed, "seed", allow_zero=True)
     max_epochs = _positive_int(settings.max_epochs, "generative.max_epochs")
     batch_size = _positive_int(settings.batch_size, "generative.batch_size")
@@ -301,6 +304,8 @@ def run_generative_training(cfg: DictConfig, *, m49_resume_migration: bool = Fal
                 f"resume requested but checkpoint is missing: {last_path}"
             )
         checkpoint = torch.load(last_path, map_location="cpu", weights_only=True)
+        if strict_fp32 and checkpoint.get("fp32_math_policy") != fp32_math:
+            raise RuntimeError("resume checkpoint does not match strict FP32 arithmetic")
         if checkpoint.get("model_class") != type(model).__name__:
             raise RuntimeError(
                 "resume checkpoint model class does not match configured model"
@@ -475,6 +480,8 @@ def run_generative_training(cfg: DictConfig, *, m49_resume_migration: bool = Fal
                 initialization=initialization,
                 noise_seed=noise_seed,
             )
+            if strict_fp32:
+                checkpoint["fp32_math_policy"] = require_strict_fp32()
             session_wall_seconds = time.perf_counter() - fit_start
             if revision_migration is not None:
                 checkpoint["revision_migration"] = revision_migration
@@ -578,6 +585,8 @@ def run_generative_training(cfg: DictConfig, *, m49_resume_migration: bool = Fal
         "gradient_accumulation_steps": gradient_accumulation_steps,
         "nominal_effective_batch_size": batch_size * gradient_accumulation_steps,
     }
+    if strict_fp32:
+        summary["fp32_math_policy"] = require_strict_fp32()
     (output_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
     return summary

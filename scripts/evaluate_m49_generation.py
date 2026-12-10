@@ -24,6 +24,7 @@ from graph_attention.data.case_definition import load_case_definition
 from graph_attention.data.periodic_endpoints import reduce_cartesian_endpoints, lift_periodic_endpoints
 from graph_attention.evaluation.spectra_3d import infer_cartesian_grid_3d
 from graph_attention.utils.provenance import collect_runtime_provenance
+from graph_attention.utils.precision import enable_strict_fp32, require_strict_fp32
 from scripts.generate_generative import run_generative_generation
 from scripts.m47_generation_metrics import (
     CHANNELS, field_diagnostics, finite_mean, mean_curves,
@@ -180,10 +181,14 @@ def main():
     if len(manifest["validation_ids"]) != 180 or len(manifest["train_ids"]) != 800:
         raise ValueError("expected frozen M49 blocked split")
     source = OmegaConf.load(run/"resolved_config.yaml")
+    strict_fp32 = bool(source.get("generative", {}).get("strict_fp32", False))
+    fp32_math = enable_strict_fp32() if strict_fp32 else None
     ckpt_name = f"epoch_{args.epoch:04d}.pt"
     if args.freeze_last:
         freeze_last_checkpoint(run, source, args.epoch)
     checkpoint = torch.load(run/ckpt_name, map_location="cpu", weights_only=True)
+    if strict_fp32 and checkpoint.get("fp32_math_policy") != fp32_math:
+        raise ValueError("strict FP32 evaluation checkpoint mismatch")
     model_class, endpoint_policy = validate_checkpoint(
         checkpoint, source, args.epoch, sampling_study=args.sampling_study,
     )
@@ -221,6 +226,8 @@ def main():
         generation_seconds = perf_counter()-started
     # If metrics fail after generation, reuse completed generation only.
     generation = json.loads((dest/"summary.json").read_text())
+    if strict_fp32 and generation.get("fp32_math_policy") != fp32_math:
+        raise ValueError("existing generation has an incompatible arithmetic policy")
     if int(OmegaConf.load(dest/"generation_config.yaml").batch_size) != args.batch_size:
         raise ValueError("existing generation batch size differs")
     if generation["source_checkpoint"] != ckpt_name or generation["source_checkpoint_epoch"] != args.epoch-1 or generation["model"] != model_class or generation["reference_population"] != "validation" or generation["sampling_seed"] != 5678 or generation["sampling_steps"] != args.steps or generation["sampling_solver"] != "heun":
@@ -229,6 +236,8 @@ def main():
             stochastic and generation.get("sampling_kappa") != args.kappa):
         raise ValueError("generation method or diffusion strength mismatch")
     artifact = torch.load(dest/"generated_validation.pt", map_location="cpu", weights_only=True)
+    if strict_fp32 and artifact.get("fp32_math_policy") != fp32_math:
+        raise ValueError("existing generation tensor arithmetic policy mismatch")
     if tuple(artifact["reference_ids"]) != tuple(manifest["validation_ids"]):
         raise ValueError("reference sample IDs differ")
     if tuple(artifact["generated_ids"]) != tuple(f"gen_{i:06d}" for i in range(180)):
@@ -325,6 +334,8 @@ def main():
             result.setdefault("boundary_diagnostics",{})[label] = {
                 k:v for k,v in audit.items() if k != "per_sample"
             }
+    if strict_fp32:
+        result["fp32_math_policy"] = require_strict_fp32()
     write(dest/"physical_metrics.json",result)
     print(f"Metrics={dest/'physical_metrics.json'}", flush=True)
     if stochastic:
