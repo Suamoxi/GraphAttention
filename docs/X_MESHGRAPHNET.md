@@ -66,3 +66,26 @@ pilot, batch one and gradient accumulation 16, keeping effective batch size
 16; checkpointing is enabled for memory. Compare actual peak memory and
 runtime before committing to a longer run. The same runner accepts either
 mgn or xmgn. No campaign is automatically submitted.
+
+## Collect analysis artifacts
+
+From the dedicated checkout, run on the login node (no Slurm allocation):
+
+    bash scripts/collect_xmgn_analysis.sh
+
+If jobs are running from an older checkout, fetch without changing the working
+tree and execute only the collector:
+
+    git fetch origin x-meshgraphnet
+    git show origin/x-meshgraphnet:scripts/collect_xmgn_analysis.sh | bash
+
+The ZIP is created on scratch. It includes repository status, Slurm queue and
+accounting (including steps), pilot logs, run metadata, history, TensorBoard,
+diagnostics/plots, standardizers and generated fields up to the per-file limit.
+All omitted files are listed in metadata/inventory.tsv. Model checkpoints and
+raw HDF5 fields remain on the cluster. Run the collector again after jobs finish
+if the first archive was collected during training.
+
+Optional settings: XMGN_ROOT, XMGN_REPO, XMGN_LOG_DIR, XMGN_ARCHIVE_DIR,
+SINCE (accounting start), XMGN_MAX_FILE_MIB (default 512),
+XMGN_INCLUDE_FIELDS=0 (omit generated_*.pt).
