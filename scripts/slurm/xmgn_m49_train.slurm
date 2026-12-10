@@ -9,19 +9,14 @@
 set -euo pipefail
 
 REPO=${XMGN_REPO:-/scratch/coop/theret/GraphAttention_xmgn}
-IMAGE=${M49_IMAGE:-/softs/local_arm/singularity/images/pyg25.03.sif}
-PYTHON=${M49_PYTHON:-/scratch/coop/theret/avbpML_env/bin/python3}
-ROOT=${XMGN_ROOT:-/scratch/coop/theret/GraphAttention_runs/xmgn}
+source "$REPO/scripts/slurm/xmgn_runtime.sh"
 VARIANT=${XMGN_VARIANT:-xmgn}
 EPOCHS=${XMGN_MAX_EPOCHS:-1}
 MODE=${XMGN_MODE:-start}
 SPLIT=${M49_SPLIT_MANIFEST:-$REPO/configs/splits/m49_hit_les_forced_blocked50.json}
 RUN_NAME=${XMGN_RUN_NAME:-m49_${VARIANT}_periodic_fp32_h128_l10_b1_a16_ac_seed42}
 RUN_DIR="$ROOT/training/$RUN_NAME"
-BIND=(-B /home -B /scratch)
-cd "$REPO"
-test -z "$(git status --porcelain)" || { echo "Dirty checkout"; exit 2; }
-git rev-parse HEAD
+echo "VARIANT=$VARIANT MODE=$MODE RUN_DIR=$RUN_DIR cumulative_epochs=$EPOCHS"
 nvidia-smi
 case "$VARIANT" in
   mgn) MODEL_ARGS=(geometry=local model=x_meshgraphnet model.multiscale=false) ;;
@@ -31,11 +26,11 @@ esac
 mkdir -p "$ROOT/training"
 exec 9>"$ROOT/training/${RUN_NAME}.lock"
 flock -n 9 || { echo "Run already locked"; exit 2; }
-RUN=(singularity exec --nv "${BIND[@]}" --env "PYTHONPATH=$REPO/src:$REPO" "$IMAGE" "$PYTHON")
+ 
 if [[ "$VARIANT" == xmgn ]]; then
     "${RUN[@]}" -c "import scipy; print('scipy', scipy.__version__)"
 fi
-"${RUN[@]}" -m pytest -q -rs tests/unit/test_x_meshgraphnet.py
+"${RUN[@]}" -m pytest -q -rs tests/unit/test_x_meshgraphnet.py tests/unit/test_m49_evaluation_checkpoint.py
 case "$MODE" in
   start)
     test ! -e "$RUN_DIR" || { echo "Run exists; choose resume"; exit 2; }

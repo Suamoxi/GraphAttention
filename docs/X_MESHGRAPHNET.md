@@ -89,3 +89,44 @@ if the first archive was collected during training.
 Optional settings: XMGN_ROOT, XMGN_REPO, XMGN_LOG_DIR, XMGN_ARCHIVE_DIR,
 SINCE (accounting start), XMGN_MAX_FILE_MIB (default 512),
 XMGN_INCLUDE_FIELDS=0 (omit generated_*.pt).
+
+
+## Matched 250-epoch periodic campaign
+
+The initial one-epoch X-MGN pilot had null Git provenance inside Singularity.
+Keep the pilot unchanged. The updated runtime binds the canonical Grace
+scratch path and checks that the container's actual SHA, branch and clean
+status match the host; it fails before training if this is not true.
+
+With no X-MGN jobs active, update the dedicated checkout, then submit:
+
+    cd /scratch/coop/theret/GraphAttention_xmgn
+    git pull --ff-only origin x-meshgraphnet
+    bash scripts/submit_xmgn_250e.sh
+
+The launcher submits MGN and X-MGN independently, each followed by a dependent
+evaluation job. At most two jobs in this campaign can run at once. Each model
+trains from scratch for 250 epochs with batch 1, accumulation 16, seed 42,
+FP32, and checkpoints every 25 completed epochs. The existing pilot remains
+under its original run name; the campaign uses the suffix _250e_v1.
+
+Each evaluation uses the canonical M49 validation population (180 independent
+generated fields), Heun 50 steps, seed 5678 and batch size 8, for checkpoints
+50, 100, 150, 200 and 250. Evaluations are performed after training, not
+interleaved with it. Test data are not used for checkpoint selection.
+Evaluation records the same physical metrics, spectra, Helmholtz decomposition,
+spatial correlations and periodic-boundary diagnostics as the M49 controls.
+If evaluation fails after generation completed, the canonical evaluator
+reuses that generation and recomputes diagnostics on explicit resubmission.
+
+The campaign job IDs are in campaigns/m49_xmgn_250e_v1/jobs.tsv beneath
+XMGN_ROOT. Do not rerun the launcher for a partial submission; inspect the
+manifest and submit only the missing job(s). Do not update the worktree
+while jobs are pending or running; they verify the submitted SHA.
+
+For a compact analysis archive (all metrics, no large generated tensors):
+
+    XMGN_INCLUDE_FIELDS=0 bash scripts/collect_xmgn_analysis.sh
+
+Keep full generated tensors and checkpoints on scratch for follow-up analyses.
+The separate scalability campaign is not automatically submitted.

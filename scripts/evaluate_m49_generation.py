@@ -112,13 +112,27 @@ def validate_checkpoint(checkpoint, source, epoch, *, sampling_study=False):
     if checkpoint["epoch"] != epoch-1 or checkpoint["global_step"] != epoch*50:
         raise ValueError("checkpoint epoch/update mismatch")
     model_class = checkpoint["model_class"]
-    if model_class not in ("AlternatingDilatedGeometricDiT", "FullDiTGraphTransformer", "PeriodicFullDiTGraphTransformer"):
-        raise ValueError("expected M49 DiNAT or Full DiT")
+    if model_class not in ("AlternatingDilatedGeometricDiT", "FullDiTGraphTransformer", "PeriodicFullDiTGraphTransformer", "MeshGraphNet"):
+        raise ValueError("expected supported M49 DiNAT, Full DiT or MeshGraphNet")
     if str(source.model._target_).rsplit(".", 1)[-1] != model_class:
         raise ValueError("checkpoint model differs from frozen source configuration")
     endpoint_policy = str(source.data.get("periodic_endpoint_policy", "keep"))
     if endpoint_policy not in ("keep", "drop_max", "periodic_quotient"):
         raise ValueError("unsupported M49 endpoint policy")
+    if model_class == "MeshGraphNet":
+        if endpoint_policy != "periodic_quotient":
+            raise ValueError("MeshGraphNet requires periodic quotient for M49 evaluation")
+        multiscale = source.model.get("multiscale")
+        if type(multiscale) is not bool:
+            raise ValueError("MeshGraphNet requires explicit multiscale configuration")
+        family = "x_meshgraphnet" if multiscale else "meshgraphnet"
+        if checkpoint.get("initialization", {}).get("architecture_family") != family:
+            raise ValueError("MeshGraphNet checkpoint architecture family mismatch")
+        if (source.geometry.get("x_meshgraphnet") is not None) != multiscale:
+            raise ValueError("MeshGraphNet model and geometry configuration mismatch")
+        git = checkpoint.get("runtime_provenance", {}).get("git", {})
+        if not git.get("sha") or git.get("dirty") is not False:
+            raise ValueError("MeshGraphNet checkpoint lacks clean Git provenance")
     if model_class == "FullDiTGraphTransformer" and endpoint_policy != "keep":
         raise ValueError("Full DiT evaluation is qualified only for the original stored-node baseline")
     if model_class == "PeriodicFullDiTGraphTransformer" and (endpoint_policy != "periodic_quotient"
@@ -313,6 +327,9 @@ def main():
                   reference=ref, generated=gen,
                   one_point_wasserstein=population_wasserstein(rn,gn) if rn and gn else None,
                   relative_spectrum_l1=relative_spectrum_l1(ref["velocity_energy_spectrum"],gen["velocity_energy_spectrum"]))
+    if model_class == "MeshGraphNet":
+        result["multiscale"] = bool(source.model.multiscale)
+        result["geometry_configuration"] = OmegaConf.to_container(source.geometry, resolve=True)
     if source.model.get("full_attention_layers", ()):
         result["full_attention_layers"] = list(source.model.full_attention_layers)
         result["global_attention_backend"] = "flex"

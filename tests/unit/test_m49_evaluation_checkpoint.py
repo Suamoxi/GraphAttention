@@ -55,3 +55,35 @@ def test_freeze_last_publishes_only_exact_epoch_without_overwriting(tmp_path):
     assert freeze_last_checkpoint(run, cfg, 120) == frozen
     assert torch.equal(torch.load(frozen, weights_only=True)["model_state_dict"]["w"],
                        torch.tensor([1.]))
+
+
+@pytest.mark.parametrize("multiscale", [False, True])
+def test_m49_meshgraphnet_periodic_checkpoint(multiscale):
+    geometry = {"attention_edge_indices": {}}
+    if multiscale:
+        geometry["x_meshgraphnet"] = {"levels": 3, "coarsening_factor": 2, "k": 6}
+    cfg = OmegaConf.create({
+        "model": {"_target_": "graph_attention.models.meshgraphnet.MeshGraphNet",
+                  "multiscale": multiscale},
+        "data": {"periodic_endpoint_policy": "periodic_quotient"},
+        "geometry": geometry,
+    })
+    ckpt = {
+        "epoch": 49, "global_step": 2500, "model_class": "MeshGraphNet",
+        "initialization": {"architecture_family": "x_meshgraphnet" if multiscale else "meshgraphnet"},
+        "runtime_provenance": {"git": {"sha": "abc", "dirty": False}},
+    }
+    assert validate_checkpoint(ckpt, cfg, 50) == ("MeshGraphNet", "periodic_quotient")
+    with pytest.raises(ValueError, match="sampling study"):
+        validate_checkpoint(ckpt, cfg, 50, sampling_study=True)
+    cfg.data.periodic_endpoint_policy = "keep"
+    with pytest.raises(ValueError, match="periodic quotient"):
+        validate_checkpoint(ckpt, cfg, 50)
+    cfg.data.periodic_endpoint_policy = "periodic_quotient"
+    ckpt["runtime_provenance"]["git"]["sha"] = None
+    with pytest.raises(ValueError, match="clean Git provenance"):
+        validate_checkpoint(ckpt, cfg, 50)
+    ckpt["runtime_provenance"]["git"]["sha"] = "abc"
+    cfg.model.multiscale = not multiscale
+    with pytest.raises(ValueError, match="architecture family mismatch"):
+        validate_checkpoint(ckpt, cfg, 50)
