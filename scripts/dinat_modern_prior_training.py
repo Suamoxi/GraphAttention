@@ -1,4 +1,4 @@
-"""Controlled P4/H1 training on the existing frozen A7 periodic HIT reference."""
+"""Controlled P4/H1 and A9-H1 training on frozen periodic HIT references."""
 from __future__ import annotations
 
 import argparse
@@ -16,6 +16,8 @@ from graph_attention.tasks import FlowMatchingTask, NodeRegressionBatch
 from graph_attention.tasks.structured_flow_matching import StructuredMomentumFlowMatchingTask
 from graph_attention.tasks.flow_matching import _deterministic_sampling_source
 from graph_attention.training.data_pipeline import GraphTaskCollator
+from graph_attention.training.model_factory import instantiate_controlled_model
+from graph_attention.utils.precision import STRICT_FP32, enable_strict_fp32, require_strict_fp32
 from scripts.benchmark_m49_depth import trial,choose_trial
 from scripts.dinat_modern_campaign import reference,runtime,BATCH,ACCUMULATION
 from scripts.dinat_modern_prior_repartition import (
@@ -106,16 +108,30 @@ def self_test():
 
 def configuration(args):
     run=args.reference_run.resolve()
-    if run.name!="dinat_modern_a7_periodic_fp32_h128_l10_h4_b8_a2_seed42_blocked50":
-        raise ValueError("use the completed frozen A7 control")
+    a9=args.variant=="a9h1"
+    base="a9" if a9 else "a7"
+    if run.name!=f"dinat_modern_{base}_periodic_fp32_h128_l10_h4_b8_a2_seed42_blocked50":
+        raise ValueError(f"use the completed frozen {base} control")
     source,manifest,scaler,fingerprints=reference(run)
     _,_,dataset,_,_,lookup,_,_,fingerprint,_=context(run)
-    if (source.model.get("rope_direction_scheme")!="tetrahedral"
-        or float(source.model.get("rope_fraction",0))!=.5
-        or source.model.get("relative_bias_mode")!="displacement"
+    if (source.model.get("rope_direction_scheme")!=("mixed_a2_extended" if a9 else "tetrahedral")
+        or float(source.model.get("rope_fraction",0))!=(1. if a9 else .5)
+        or source.model.get("relative_bias_mode")!=("none" if a9 else "displacement")
         or source.model.get("ffn_type")!="gelu" or source.model.get("qk_norm")
-        or source.model.get("helmholtz_momentum_scale") is not None):
-        raise ValueError("reference differs from original A7")
+        or source.model.get("helmholtz_momentum_scale") is not None
+        or str(source.task._target_)!="graph_attention.tasks.FlowMatchingTask"
+        or bool(source.generative.get("strict_fp32",False))!=a9):
+        raise ValueError(f"reference differs from original {base}")
+    if a9:
+        from scripts.evaluate_m49_generation import validate_checkpoint
+        summary=json.loads((run/"summary.json").read_text())
+        checkpoint=torch.load(run/"epoch_0500.pt",map_location="cpu",weights_only=True)
+        validate_checkpoint(checkpoint,source,500)
+        if (summary.get("fp32_math_policy")!=STRICT_FP32
+            or checkpoint.get("fp32_math_policy")!=STRICT_FP32
+            or summary.get("model_parameters")!=3051525):
+            raise ValueError("expected completed strict-FP32 A9 baseline")
+        del checkpoint
     profile=json.loads(args.profile.read_text())
     if (profile["protocol"]!=PROTOCOL or profile["fit_split"]!="train"
         or profile["count"]!=800 or profile["fingerprint"]!=fingerprint):
@@ -132,10 +148,10 @@ def configuration(args):
         source.task.a_s=a_s
         source.task.a_d=a_d
         source.task.profile_sha256=profile_sha
-    elif args.variant=="h1":
+    elif args.variant in ("h1","a9h1"):
         source.model.helmholtz_momentum_scale=scale
     else:
-        raise ValueError("expected p4 or h1")
+        raise ValueError("expected p4, h1 or a9h1")
     source.run_name=f"dinat_modern_{args.variant}_periodic_fp32_h128_l10_h4_b8_a2_seed42_blocked50"
     source.generative.output_root=str(args.output_root.resolve())
     source.generative.max_epochs=EPOCHS
@@ -153,6 +169,8 @@ def configuration(args):
 
 
 def benchmark(args):
+    if args.variant=="a9h1":
+        enable_strict_fp32()
     source,manifest,scaler,dataset,lookup,contract=configuration(args)
     provenance=runtime()
     total=torch.cuda.get_device_properties("cuda").total_memory/1024**3
@@ -174,15 +192,40 @@ def benchmark(args):
         edges={"local":first.edge_index.shape[1],**{k:v.shape[1] for k,v in first.attention_edge_indices.items()}}
         if first.inputs.shape!=(32768,5) or edges!={"local":196608,"dilated":589824}:
             raise ValueError("unexpected periodic training geometry")
+        if args.variant=="a9h1":
+            # Use the same factory and RNG seed, and compare every shared
+            # parameter AND buffer, not merely the parameter count.
+            probe=task.make_model_probe(task.make_validation_problem(scaler.transform(first)))
+            base_cfg=OmegaConf.create(OmegaConf.to_container(source.model,resolve=True))
+            del base_cfg["helmholtz_momentum_scale"]
+            base_model,_=instantiate_controlled_model(base_cfg,probe,seed=int(source.seed))
+            augmented,_=instantiate_controlled_model(source.model,probe,seed=int(source.seed))
+            old=base_model.state_dict()
+            new=augmented.state_dict()
+            extra="helmholtz_input.projection.weight"
+            if set(new)-set(old)!={extra} or set(old)-set(new):
+                raise ValueError("A9-H1 changed the shared state-dict contract")
+            for name,value in old.items():
+                torch.testing.assert_close(new[name],value,rtol=0,atol=0)
+            torch.testing.assert_close(new[extra],torch.zeros_like(new[extra]),rtol=0,atol=0)
+            if sum(p.numel() for p in base_model.parameters())!=3051525:
+                raise ValueError("unmatched A9 baseline parameter count")
+            report["shared_initialization_exact"]=True
+            report["new_projection_zero_initialized"]=True
+            del old,new,base_model,augmented,probe
         del first
         row=trial(batch_size=BATCH,checkpointing=False,samples=samples,collator=collator,
                   task=task,standardizers=scaler,source=source,model_cfg=source.model,
                   device=torch.device("cuda"),adapter=_task_adapter(task))
         report["trial"]=row
+        if args.variant=="a9h1":
+            report["fp32_math_policy"]=require_strict_fp32()
         report["status"]="ok" if choose_trial([row],total) is not None else "unsafe"
         if report["status"]=="ok":
             params=row["parameters"]
-            if params != 3051845+(768 if args.variant=="h1" else 0):
+            expected_params=(3051525+768 if args.variant=="a9h1" else
+                             3051845+(768 if args.variant=="h1" else 0))
+            if params != expected_params:
                 raise ValueError(f"unmatched model parameter count: {params}")
             report["estimated_training_hours"]=EPOCHS*row["estimated_epoch_seconds"]/3600
             if report["estimated_training_hours"]>10.5:
@@ -198,6 +241,13 @@ def benchmark(args):
 
 
 def train(args):
+    a9=args.variant=="a9h1"
+    if a9:
+        enable_strict_fp32()
+    if args.resume and (not a9 or args.epochs!=500):
+        raise ValueError("only A9-H1 has the staged 250-to-500 continuation")
+    if args.epochs!=500 and (not a9 or args.epochs!=250):
+        raise ValueError("expected 500 epochs, or the first 250-epoch A9-H1 stage")
     source,_,_,_,_,contract=configuration(args)
     report=json.loads(args.report.read_text())
     provenance=runtime()
@@ -213,7 +263,27 @@ def train(args):
         or report["allow_tf32_cudnn"]!=torch.backends.cudnn.allow_tf32
         or report["matmul_precision"]!=torch.get_float32_matmul_precision()):
         raise ValueError("missing compatible current-revision full-mesh qualification")
+    if a9:
+        if (report.get("fp32_math_policy")!=STRICT_FP32
+            or not report.get("shared_initialization_exact")
+            or not report.get("new_projection_zero_initialized")
+            or report["trial"]["parameters"]!=3051525+768):
+            raise ValueError("A9-H1 strict FP32 and matched initialization qualification required")
+        source.generative.max_epochs=args.epochs
+        source.generative.resume=args.resume
+        if args.resume:
+            run=args.output_root.resolve()/source.run_name
+            checkpoint=torch.load(run/"last.pt",map_location="cpu",weights_only=True)
+            if (checkpoint.get("fp32_math_policy")!=STRICT_FP32
+                or checkpoint.get("runtime_provenance")!=provenance
+                or checkpoint["epoch"]!=249 or checkpoint["global_step"]!=250*50
+                or len(checkpoint["history"])!=250
+                or "helmholtz_input.projection.weight" not in checkpoint["model_state_dict"]):
+                raise ValueError("expected matching completed A9-H1 epoch-250 checkpoint")
+            del checkpoint
     run_generative_training(source)
+    if a9:
+        require_strict_fp32()
 
 
 def main():
@@ -222,7 +292,10 @@ def main():
     sub.add_parser("self-test")
     for mode in ("benchmark","train"):
         p=sub.add_parser(mode)
-        p.add_argument("--variant",choices=("p4","h1"),required=True)
+        p.add_argument("--variant",choices=("p4","h1","a9h1"),required=True)
+        if mode=="train":
+            p.add_argument("--epochs",type=int,choices=(250,500),default=500)
+            p.add_argument("--resume",action="store_true")
         p.add_argument("--reference-run",type=Path,required=True)
         p.add_argument("--profile",type=Path,required=True)
         p.add_argument("--output-root",type=Path,required=True)
