@@ -317,7 +317,9 @@ def _instantiate_matched_dit(
         dinat_dit.configure_helmholtz_input(tuple(helmholtz_scale))
         metadata["helmholtz_input"] = {
             "added_channels": 6, "momentum_scale": list(helmholtz_scale),
-            "initialization": "zero_new_projection_preserve_A7",
+            "initialization": ("zero_new_projection_preserve_A9"
+                if modern_options["rope_direction_scheme"]=="mixed_a2_extended"
+                else "zero_new_projection_preserve_A7"),
             "source": "instantaneous_noisy_state",
         }
     return dinat_dit, metadata
