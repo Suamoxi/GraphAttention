@@ -284,16 +284,33 @@ def generate(args):
     run=args.run_dir.resolve()
     arm=run.name.split("_")[2]
     epoch=args.epoch
-    if arm=="h1":
+    a9=arm in ("a9","a9h1")
+    if a9:
+        if epoch not in H1_EPOCHS or args.variant!="p3":
+            raise ValueError("A9/A9-H1 initial study requires P3 at epoch 350/400/450/500")
+        from graph_attention.utils.precision import STRICT_FP32,enable_strict_fp32,require_strict_fp32
+        enable_strict_fp32()
+    elif arm=="h1":
         if epoch not in H1_EPOCHS:
             raise ValueError("H1 requires epoch 350/400/450/500")
     elif (arm not in ("a2","a7") or epoch not in (400,450,475)
           or args.variant not in ("p1","p2","p3")):
         raise ValueError("expected A2/A7 at epoch 400/450/475, or H1+P3 at 350/400/450/500")
     cfg,manifest,dataset,task,scaler,lookup,mesh,order,fingerprint,provenance=context(run)
-    if arm=="h1":
+    if a9:
         if (str(cfg.task._target_)!="graph_attention.tasks.FlowMatchingTask"
-            or cfg.model.get("rope_direction_scheme")!="tetrahedral"
+            or cfg.model.get("rope_direction_scheme")!="mixed_a2_extended"
+            or float(cfg.model.get("rope_fraction",0))!=1.
+            or cfg.model.get("relative_bias_mode")!="none"
+            or cfg.model.get("use_absolute_coordinate_embedding",True)
+            or cfg.model.get("qk_norm") or cfg.model.get("ffn_type")!="gelu"
+            or cfg.model.get("activation_checkpointing")
+            or not cfg.generative.get("strict_fp32",False)
+            or (cfg.model.get("helmholtz_momentum_scale") is not None)!=(arm=="a9h1")):
+            raise ValueError("expected the frozen strict-FP32 A9 or A9-H1 model")
+    if arm in ("h1","a9h1"):
+        if (str(cfg.task._target_)!="graph_attention.tasks.FlowMatchingTask"
+            or cfg.model.get("rope_direction_scheme")!=("mixed_a2_extended" if a9 else "tetrahedral")
             or cfg.model.get("helmholtz_momentum_scale") is None
             or not np.array_equal(
                 np.asarray(cfg.model.helmholtz_momentum_scale,dtype=np.float64),
@@ -333,7 +350,9 @@ def generate(args):
     checkpoint=torch.load(run/ckpt,map_location="cpu",weights_only=True)
     validate_checkpoint(checkpoint,cfg,epoch)
     checkpoint_provenance=checkpoint.get("runtime_provenance")
-    if arm=="h1":
+    if a9 and checkpoint.get("fp32_math_policy")!=STRICT_FP32:
+        raise ValueError("A9/A9-H1 checkpoint lacks strict-FP32 provenance")
+    if arm in ("h1","a9h1"):
         weight=checkpoint["model_state_dict"].get("helmholtz_input.projection.weight")
         if weight is None or tuple(weight.shape)!=(128,6) or not torch.isfinite(weight).all():
             raise ValueError("expected the trained H1 input projection")
@@ -347,6 +366,8 @@ def generate(args):
         or old["generation_batch_size"]!=BATCH
         or old["initial_state_distribution"]!="standard_normal_at_t0"):
         raise ValueError("missing matched original Gaussian generation")
+    if a9 and old.get("fp32_math_policy")!=STRICT_FP32:
+        raise ValueError("A9/A9-H1 control generation lacks strict-FP32 provenance")
     if not (control/"physical_metrics.json").is_file() or not (control/"generated_validation.pt").is_file():
         raise FileNotFoundError("missing baseline physical metrics or generated fields")
     prefix="dinat_prior_repartition" if variant=="p3" else f"dinat_prior_{variant}"
@@ -418,6 +439,12 @@ def generate(args):
                       final_denoise=False,seed=SEED)))
     run_generative_generation(generation_cfg,diagnostic_sampler=diagnostic,
                              diagnostic_source_distribution=PROTOCOL if variant=="p3" else PROTOCOL+"_"+variant)
+    precision_metadata={}
+    if a9:
+        precision_metadata["fp32_math_policy"]=require_strict_fp32()
+        generated_summary=json.loads((dest/"summary.json").read_text())
+        if generated_summary.get("fp32_math_policy")!=STRICT_FP32:
+            raise ValueError("A9/A9-H1 generation lost strict-FP32 provenance")
     if cursor!=len(ids):
         raise ValueError("incomplete population")
     arrays={k:np.concatenate(v,axis=0) for k,v in store.items()}
@@ -458,10 +485,10 @@ def generate(args):
         legacy_momentum_fft_components=list(COMPONENTS),legacy_momentum_fft_bands=list(BANDS),
         momentum_units="squared nondimensional conservative momentum, not physical kinetic energy",
         prior_policy="fixed linear recoloring of Gaussian source; derivative-null modes unchanged",
-        statistics=stats,arrays="prior_trajectory.npz",**global_metadata))
+        statistics=stats,arrays="prior_trajectory.npz",**global_metadata,**precision_metadata))
     evaluate(run,epoch,cfg,manifest,dataset,lookup,mesh,dest,control,profile,variant,
         metadata=dict(a_s=a_s,a_d=a_d,expected_active_dilatational_fraction=expected_active_fraction,
-                      **global_metadata))
+                      **global_metadata,**precision_metadata))
     print(f"Prior diagnostic complete: {dest}",flush=True)
 
 
