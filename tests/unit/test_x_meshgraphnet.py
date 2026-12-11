@@ -103,3 +103,18 @@ def test_cuda_training_smoke():
                    periodic_length=4.)
     output.square().mean().backward()
     assert torch.isfinite(output).all()
+
+
+@pytest.mark.parametrize("width,expected", [(128, 1_242_245), (200, 3_006_605)])
+def test_meshgraphnet_parameter_budget_and_topology_only_control(width, expected):
+    common = dict(in_channels=5, out_channels=5, hidden_dim=width, num_layers=10,
+                  spatial_dim=3, conditioning_channels=1, condition_embed_dim=128)
+    torch.manual_seed(42)
+    local = MeshGraphNet(**common, multiscale=False)
+    torch.manual_seed(42)
+    multiscale = MeshGraphNet(**common, multiscale=True)
+    assert sum(p.numel() for p in local.parameters()) == expected
+    assert sum(p.numel() for p in multiscale.parameters()) == expected
+    assert local.state_dict().keys() == multiscale.state_dict().keys()
+    assert all(torch.equal(value, multiscale.state_dict()[key])
+               for key, value in local.state_dict().items())

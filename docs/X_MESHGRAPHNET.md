@@ -170,3 +170,45 @@ Do not update the worktree while its jobs are pending or running.
 Collect compact results:
 
     XMGN_INCLUDE_FIELDS=0 bash scripts/collect_xmgn_analysis.sh
+
+
+## Parameter-matched H200 campaign
+
+Train both variants with width 200, depth 10 and 3,006,605 parameters.
+The only model change relative to H128 is width; conditioning embedding
+dimension remains 128. Keep the same M49 blocked split, periodic quotient,
+geometry, noise, seed, FP32 policy, learning rate, batch/accumulation and
+activation checkpointing. Use fresh run names with h200; H128 is preserved.
+
+With no jobs active in this worktree:
+
+    cd /scratch/coop/theret/GraphAttention_xmgn
+    git pull --ff-only origin x-meshgraphnet
+    bash scripts/submit_xmgn_h200_500e.sh
+
+For each variant, train one real epoch, check parameter count, losses,
+provenance, runtime and peak GPU memory, then exercise the trained checkpoint
+on eight full 32^3 validation graphs with two Heun steps. This is a feasibility
+gate, not a physical accuracy evaluation. The gate requires epoch compute
+time <= 360 seconds (100 epochs <= 10 hours, leaving 2 hours margin) and
+training/inference peak reserved memory <= 85% of device memory. It writes
+h200_qualification.json in the run directory. The first epoch counts toward
+the 500-epoch target and is resumed without modifying its checkpoint.
+
+Five dependent training jobs resume to cumulative epochs 100, 200, 300, 400,
+500. All save checkpoints every 25 completed epochs. Two evaluation jobs
+then evaluate ten immutable checkpoints (50,100,...,500), using the canonical
+180-realisation validation population, Heun 50, seed 5678 and batch 8.
+At most two jobs from the campaign run at any time. A failed stage blocks its
+dependent stages; inspect logs and the qualification report before recovery.
+The 100-epoch allocations have a 12-hour cap, not a guarantee of completion.
+
+The manifest is campaigns/m49_xmgn_h200_500e_v1/jobs.tsv under XMGN_ROOT.
+Do not update the worktree until pending/running jobs finish. Collect compact
+analysis (including H128 controls, qualification JSON, histories, metrics,
+and job logs) with:
+
+    XMGN_INCLUDE_FIELDS=0 bash scripts/collect_xmgn_analysis.sh
+
+All data and checkpoints remain on scratch. No separate scalability or
+1000-epoch H128 campaign is submitted by this launcher.
