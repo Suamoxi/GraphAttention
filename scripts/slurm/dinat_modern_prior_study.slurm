@@ -17,7 +17,7 @@ TRAIN_ROOT="$ROOT/training"
 REF="$TRAIN_ROOT/dinat_modern_a7_periodic_fp32_h128_l10_h4_b8_a2_seed42_blocked50"
 PROFILE="$ROOT/qualification/momentum_prior_repartition_v1.json"
 GLOBAL_PROFILE="$ROOT/qualification/h1_global_momentum_v1.json"
-MODE=${1:?Use inference, h1_p3, h1_factorial, h1_audit, h1_sweep, h1_global_fit, h1_g1, h1_g2, qualify, train or eval}
+MODE=${1:?Specify a prior study execution stage}
 IDX=${SLURM_ARRAY_TASK_ID:?Submit via the prior study launcher}
 [[ "$IDX" =~ ^[0-9]+$ ]]
 EXPECTED=${DINAT_PRIOR_STUDY_SHA:?Freeze the campaign revision}
@@ -45,6 +45,73 @@ run_name() {
 }
 
 case "$MODE" in
+    a9_p3|a9h1_p3)
+        ((IDX>=0 && IDX<4))
+        EPOCHS=(350 400 450 500)
+        EPOCH=${EPOCHS[$IDX]}
+        ARM=${MODE%_p3}
+        RUN="$TRAIN_ROOT/$(run_name "$ARM")"
+        echo "$ARM + P3 epoch=$EPOCH sha=$EXPECTED"
+        run_python -m scripts.dinat_modern_prior_repartition self-test
+        run_python -m scripts.dinat_modern_prior_repartition generate \
+            --run-dir "$RUN" --profile "$PROFILE" --epoch "$EPOCH" --variant p3
+        ;;
+    a9h1_qualify|a9h1_train250|a9h1_train500)
+        ((IDX==0))
+        REF="$TRAIN_ROOT/$(run_name a9)"
+        RUN="$TRAIN_ROOT/$(run_name a9h1)"
+        if [[ "$MODE" == a9h1_qualify ]]; then
+            REPORT="$ROOT/qualification/prior_study_memory_${SLURM_ARRAY_JOB_ID}_a9h1.json"
+            COMMAND=benchmark
+            ARGS=()
+            run_python -c '
+from graph_attention.utils.precision import enable_strict_fp32
+import pytest
+print("A9-H1 arithmetic:", enable_strict_fp32(), flush=True)
+raise SystemExit(pytest.main(["-q", "-p", "no:cacheprovider",
+    "tests/unit/test_strict_fp32_policy.py", "tests/unit/test_dinat_a9.py",
+    "tests/unit/test_triton_sparse_backward.py"]))
+'
+        else
+            JOB=${DINAT_PRIOR_STUDY_MEMORY_JOB:?Specify the A9-H1 qualification array}
+            [[ "$JOB" =~ ^[0-9]+$ ]]
+            REPORT="$ROOT/qualification/prior_study_memory_${JOB}_a9h1.json"
+            test -s "$REPORT"
+            mkdir -p "$TRAIN_ROOT"
+            exec 9>"$RUN.lock"
+            flock -n 9 || { echo "Run already has a writer" >&2; exit 2; }
+            COMMAND=train
+            if [[ "$MODE" == a9h1_train250 ]]; then
+                test ! -e "$RUN" || { echo "Existing run, refusing overwrite: $RUN" >&2; exit 2; }
+                EPOCH=250
+                ARGS=(--epochs "$EPOCH")
+            else
+                test -s "$RUN/epoch_0250.pt"
+                EPOCH=500
+                ARGS=(--epochs "$EPOCH" --resume)
+            fi
+        fi
+        echo "$MODE sha=$EXPECTED report=$REPORT"
+        run_python -m scripts.dinat_modern_prior_training "$COMMAND" \
+            --variant a9h1 --reference-run "$REF" --profile "$PROFILE" \
+            --output-root "$TRAIN_ROOT" --report "$REPORT" "${ARGS[@]}"
+        if [[ "$COMMAND" == train ]]; then
+            test -s "$RUN/$(printf 'epoch_%04d.pt' "$EPOCH")"
+            for name in last.pt best.pt summary.json history.csv resolved_config.yaml standardizers.pt dataset_split_manifest.json; do
+                test -s "$RUN/$name"
+            done
+        else
+            test -s "$REPORT"
+        fi
+        ;;
+    a9h1_eval)
+        ((IDX>=0 && IDX<10))
+        EPOCH=$(((IDX+1)*50))
+        RUN="$TRAIN_ROOT/$(run_name a9h1)"
+        test -s "$RUN/$(printf 'epoch_%04d.pt' "$EPOCH")"
+        echo "A9-H1 original Gaussian epoch=$EPOCH sha=$EXPECTED"
+        run_python -m scripts.evaluate_m49_generation --run-dir "$RUN" --epoch "$EPOCH" --steps 50 --boundary
+        ;;
     h1_factorial|h1_sweep)
         EPOCHS=(350 400 450 500)
         if [[ "$MODE" == h1_factorial ]]; then
