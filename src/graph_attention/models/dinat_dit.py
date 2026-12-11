@@ -250,11 +250,14 @@ class AlternatingDilatedGeometricDiT(_BaseDiTGraphTransformer):
         """Install H1 before moving the model or constructing its optimizer."""
         from graph_attention.geometry.periodic_helmholtz import HelmholtzInputFeatures
 
+        modern=self.modernization
+        a7=modern.get("rope_direction_scheme")=="tetrahedral" and modern.get("rope_fraction")==.5 and modern.get("relative_bias_mode")=="displacement"
+        a9=modern.get("rope_direction_scheme")=="mixed_a2_extended" and modern.get("rope_fraction")==1. and modern.get("relative_bias_mode")=="none"
         if (self.helmholtz_input is not None or self.in_channels != 5
             or self.out_channels != 5 or self.spatial_dim != 3
             or self.use_absolute_coordinate_embedding or self.activation_checkpointing
-            or self.modernization.get("rope_direction_scheme") != "tetrahedral"):
-            raise ValueError("H1 requires the five-channel standard-forward A7 backbone")
+            or not (a7 or a9) or modern.get("qk_norm") or modern.get("ffn_type")!="gelu"):
+            raise ValueError("H1 requires the five-channel standard-forward A7 or A9 backbone")
         self.helmholtz_input = HelmholtzInputFeatures(self.hidden_dim,momentum_scale)
 
     def set_block_memory_observer(
